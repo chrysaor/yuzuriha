@@ -103,13 +103,15 @@ compiler flags or the effective sandbox state.
 The suite covers core tenant admission, rejected tool calls, deadline and
 promise exhaustion, peer progress during a blocked lookup, worker replacement
 and two synthetic HTTP identities. Before and after a successful reviewed
-invocation, all three entry points must deny untrusted execution. Even a
+invocation, all execution entry points must deny untrusted execution. Even a
 valid lookup grant must produce zero callbacks on denial. The default trust
 mode must stay closed. No switch enables untrusted work.
 
 **Decision — disabled.** No independent reviewer has approved a configuration.
 No OS sandbox is installed by this suite. Native sandbox status, tenant CPU quotas,
-process memory, heap and external buffer limits remain unverified. The
+process memory and external buffer limits remain unverified. The opt-in
+[heap guard](../engine/README.md#disposable-worker-heap-guard) checks V8
+pressure in a disposable child and cannot guarantee a hard ceiling. The
 [supervisor fixture](../engine/README.md#worker-recovery) checks process
 CPU signal delivery for a busy child and normal completion for a second
 child under the same limits on macOS and Linux. The

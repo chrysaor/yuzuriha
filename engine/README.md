@@ -113,6 +113,28 @@ This threshold is a fixture policy. V8 may continue briefly after the
 interrupt request. A single promise can retain large allocations, so this
 count cannot establish a heap bound.
 
+## Disposable worker heap guard
+
+Use `execute_with_heap_guard` only inside a disposable child supervised by
+the host. The caller starts the process and must be prepared for a fatal
+allocation failure. Existing entry points retain their default V8 settings.
+All entry points reject untrusted scripts.
+
+The worker requests a 32 MiB V8 heap at isolate creation. After runtime
+startup it installs a near-limit callback. The first notification marks
+the result unusable, requests termination and allows an extra 8 MiB once
+for teardown. If the worker returns, the host sees `Error::HeapLimit`
+unless the wall deadline has expired. Discard the worker after pressure.
+The callback cannot protect startup or guarantee that teardown completes.
+These sizes are experimental and do not measure resident memory or cover
+the compiler, native allocations or external buffers such as ArrayBuffers.
+
+The [supervisor test](tests/supervisor.rs) retains up to 96 arrays of
+131,072 doubles after a lookup. It requires a controlled heap rejection
+and a specific child exit code. A crash or watchdog kill fails the test.
+The parent rejects the buffered reply and checks the pool is empty.
+Fresh children under the same heap policy must return 42.
+
 ## Worker recovery
 
 The [supervisor test](tests/supervisor.rs) deliberately blocks a native

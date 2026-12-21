@@ -8,7 +8,8 @@ use std::{
 };
 use yuzuriha::{AdaptivePool, Tenant};
 use yuzuriha_engine::{
-    Error, JSON_LIMIT, Lookup, PROMISE_LIMIT, Trust, execute, execute_until, execute_with_lookup,
+    Error, JSON_LIMIT, Lookup, PROMISE_LIMIT, Trust, execute, execute_until,
+    execute_with_heap_guard, execute_with_lookup,
 };
 
 const SOURCE: &str = include_str!("../../typescript/examples/lookup.ts");
@@ -53,6 +54,10 @@ fn untrusted_stays_disabled_across_reviewed_turns() {
         );
         assert_eq!(
             execute_until(Trust::Untrusted, SOURCE, INPUT, Some(grant()), deadline()),
+            denied
+        );
+        assert_eq!(
+            execute_with_heap_guard(Trust::Untrusted, SOURCE, INPUT, Some(grant()), deadline()),
             denied
         );
         // Trust is checked before deadlines, input decoding or compilation.

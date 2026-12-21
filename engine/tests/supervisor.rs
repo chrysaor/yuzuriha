@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 use yuzuriha::{AdaptivePool, Tenant};
-use yuzuriha_engine::{Lookup, Trust, execute, execute_until};
+use yuzuriha_engine::{
+    Error, Lookup, Trust, WORKER_HEAP_BYTES, execute_until, execute_with_heap_guard,
+};
 
 // Worker generation, actor generation, turn, operation, candidate value.
 type Frame = [u8; 5];
@@ -49,6 +51,32 @@ fn stalled_lookup(cpu: bool) {
     };
     let _ = execute_until(Trust::Reviewed, source, "null", Some(lookup), deadline);
     panic!("stalled turn returned before parent termination");
+}
+
+fn heap_pressure() {
+    // Finite even without the guard. Keep ordinary JS arrays reachable.
+    let source = r#"export default async function run(ctx) {
+        await ctx.tools.lookup('demo');
+        const keep = [];
+        for (let i = 0; i < 96; i++) keep.push(new Array(131072).fill(i + 0.5));
+        return keep.length;
+    }"#;
+    let tenant = Tenant {
+        base: 1,
+        max: 1,
+        queue: 0,
+        weight: 1,
+        routes: vec![1],
+    };
+    let pool = AdaptivePool::new(1, vec![1], vec![tenant]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let grant = Lookup::new(pool, 0, 0, deadline.into(), "demo", |_| async {
+        emit([5, 1, 1, 1, 99]);
+        Ok(99)
+    });
+    let result = execute_with_heap_guard(Trust::Reviewed, source, "null", Some(grant), deadline);
+    assert_eq!(result, Err(Error::HeapLimit));
+    std::process::exit(18);
 }
 
 fn worker_command(role: &str) -> Command {
@@ -142,6 +170,13 @@ impl Turn {
                 "expected CPU limit before wall cutoff"
             );
         }
+        if role == "heap" {
+            assert_eq!(
+                status.code(),
+                Some(18),
+                "expected controlled heap rejection"
+            );
+        }
         let frame = reader.join().unwrap();
         if frame.is_none() || !status.success() || Instant::now() >= self.deadline {
             self.key = None;
@@ -159,6 +194,7 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("heap") => return heap_pressure(),
         Some("blocked") => return stalled_lookup(false),
         Some("cpu") => return stalled_lookup(true),
         Some("truncated") => {
@@ -171,8 +207,14 @@ fn main() {
             std::process::exit(17);
         }
         Some(role @ ("healthy" | "peer")) => {
-            let value =
-                execute(Trust::Reviewed, include_str!("../examples/double.ts"), "21").unwrap();
+            let value = execute_with_heap_guard(
+                Trust::Reviewed,
+                include_str!("../examples/double.ts"),
+                "21",
+                None,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .unwrap();
             let generation = if role == "peer" { 3 } else { 2 };
             return emit([generation, 1, 1, 1, value.parse().unwrap()]);
         }
@@ -234,6 +276,25 @@ fn main() {
         );
     }
 
+    let mut heap = Turn {
+        key: Some([5, 1, 1, 1]),
+        deadline: Instant::now() + Duration::from_secs(8),
+    };
+    let job = pool
+        .try_start(0, 0, budget(), || async {
+            Ok::<_, ()>(heap.run("heap", None))
+        })
+        .unwrap();
+    let (candidate, ok) = rt.block_on(job).unwrap();
+    assert_eq!(candidate, Some([5, 1, 1, 1, 99]));
+    assert!(!ok);
+    assert_eq!(heap.key, None);
+    assert_eq!(heap.accept(candidate.unwrap(), true), None);
+    assert_eq!(pool.snapshot(), empty);
+
+    println!(
+        "heap_fixture=HeapLimit requested_bytes={WORKER_HEAP_BYTES} stale_reply=denied pool=restored"
+    );
     let (tx, rx) = mpsc::channel();
     let mut turn = Turn {
         key: Some([1, 1, 1, 1]),

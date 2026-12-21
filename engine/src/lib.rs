@@ -9,7 +9,12 @@ mod watchdog;
 use deno_core::{Extension, JsRuntime, ModuleSpecifier, RuntimeOptions, v8};
 pub use lookup::Lookup;
 use std::time::{Duration, Instant};
+use std::{cell::Cell, rc::Rc};
 use std::{fmt, sync::OnceLock, thread};
+
+/// Requested V8 heap size for the disposable worker experiment.
+pub const WORKER_HEAP_BYTES: usize = 32 * 1024 * 1024;
+const TEARDOWN_BYTES: usize = 8 * 1024 * 1024;
 
 /// Maximum cumulative V8 promise initializations during invocation, including host glue.
 pub const PROMISE_LIMIT: usize = 4096;
@@ -44,6 +49,8 @@ pub enum Error {
     Deadline,
     /// The invocation exceeded its cumulative promise budget.
     PromiseLimit,
+    /// V8 reported heap pressure in a disposable worker.
+    HeapLimit,
     /// Module evaluation failed.
     Module,
     /// The promise rejected or could not make progress.
@@ -98,8 +105,36 @@ pub fn execute_until(
     trust: Trust,
     source: &str,
     input: &str,
+    lookup: Option<Lookup>,
+    deadline: Instant,
+) -> Result<String, Error> {
+    dispatch(trust, source, input, lookup, deadline, false)
+}
+
+/// Run a reviewed turn with a V8 heap guard in a disposable process.
+///
+/// The caller must already be in a dedicated child process and supervise
+/// it externally. This function does not spawn a process. V8 may abort the
+/// process on allocation failure even with the near-limit callback.
+/// Discard the worker after pressure. External buffers, compiler memory
+/// and total process memory are outside this guard. See [`execute_until`].
+pub fn execute_with_heap_guard(
+    trust: Trust,
+    source: &str,
+    input: &str,
+    lookup: Option<Lookup>,
+    deadline: Instant,
+) -> Result<String, Error> {
+    dispatch(trust, source, input, lookup, deadline, true)
+}
+
+fn dispatch(
+    trust: Trust,
+    source: &str,
+    input: &str,
     mut lookup: Option<Lookup>,
     deadline: Instant,
+    guard_heap: bool,
 ) -> Result<String, Error> {
     if trust != Trust::Reviewed {
         return Err(Error::UnsupportedTrust);
@@ -140,7 +175,19 @@ pub fn execute_until(
                 if Instant::now() >= deadline {
                     return Err(Error::Deadline);
                 }
-                runtime.block_on(run(module, input, lookup, deadline, guard))
+                let pressure = guard_heap.then(|| Rc::new(Cell::new(false)));
+                let result = runtime.block_on(run(
+                    module,
+                    input,
+                    lookup,
+                    deadline,
+                    guard,
+                    pressure.clone(),
+                ));
+                if pressure.is_some_and(|flag| flag.get()) {
+                    return Err(Error::HeapLimit);
+                }
+                result
             })
             .map_err(|_| Error::Worker)?;
         watchdog.supervise(deadline);
@@ -170,6 +217,7 @@ async fn run(
     lookup: Option<Lookup>,
     deadline: Instant,
     guard: watchdog::Guard,
+    pressure: Option<Rc<Cell<bool>>>,
 ) -> Result<String, Error> {
     let filter = Extension {
         name: "yuzuriha_fixture",
@@ -185,9 +233,23 @@ async fn run(
     }
     let mut js = JsRuntime::try_new(RuntimeOptions {
         extensions,
+        create_params: pressure
+            .as_ref()
+            .map(|_| v8::Isolate::create_params().heap_limits(0, WORKER_HEAP_BYTES)),
         ..Default::default()
     })
     .map_err(|_| Error::Worker)?;
+    if let Some(flag) = pressure {
+        let handle = js.v8_isolate().thread_safe_handle();
+        js.add_near_heap_limit_callback(move |current, _| {
+            // One bounded allowance for termination, never compound it.
+            if flag.replace(true) {
+                return current;
+            }
+            handle.terminate_execution();
+            current.saturating_add(TEARDOWN_BYTES)
+        });
+    }
     if let Some(lookup) = lookup {
         js.op_state().borrow_mut().put(lookup);
     }
