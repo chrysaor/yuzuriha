@@ -1,0 +1,368 @@
+//! Non-preemptive, work-conserving admission for outbound I/O.
+//! Tenant and upstream IDs are stable indices assigned by the trusted host.
+use crate::Failure;
+use std::{
+    collections::{HashSet, VecDeque},
+    future::Future,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    sync::oneshot,
+    time::{Instant, timeout_at},
+};
+
+/// Concurrency and queue policy for one tenant.
+#[derive(Clone, Debug)]
+pub struct Tenant {
+    /// Soft entitlement when contended. Idle slots may be borrowed.
+    pub base: usize,
+    /// Hard tenant cap, including borrowed slots.
+    pub max: usize,
+    /// Relative share of surplus. Must be positive.
+    pub weight: u32,
+    /// Waiting jobs only. Zero means no waiting.
+    pub queue: usize,
+    /// Hard per-tenant limits in upstream index order. Zero disables the route.
+    pub routes: Vec<usize>,
+}
+
+/// A policy rejected by [`AdaptivePool::new`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigError {
+    /// Missing tenants or upstreams, or a zero pool or upstream limit.
+    EmptyOrZero,
+    /// Index of a tenant with invalid limits, weight or route count.
+    InvalidTenant(usize),
+    /// The sum of tenant bases exceeds the pool limit.
+    OvercommittedBases,
+}
+
+/// Synchronous rejection before the operation starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionError {
+    /// The tenant or upstream index is out of range.
+    UnknownRoute,
+    /// The route has a zero limit.
+    Disabled,
+    /// The deadline had already passed.
+    Expired,
+    /// No slot or waiting space is available.
+    QueueFull,
+    /// The pool has exhausted its queue ticket identifiers.
+    TicketExhausted,
+}
+
+/// Occupancy at one instant, including grants awaiting their first poll.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    /// Total reserved slots.
+    pub active: usize,
+    /// Reserved slots per tenant.
+    pub by_tenant: Vec<usize>,
+    /// Reserved slots per upstream.
+    pub by_upstream: Vec<usize>,
+    /// Waiting calls per tenant.
+    pub queued: Vec<usize>,
+    /// Borrowed slots per tenant.
+    pub above_base: Vec<usize>,
+    /// Reserved slots indexed by tenant, then upstream.
+    pub by_route: Vec<Vec<usize>>,
+}
+
+/// Shared, non-preemptive scheduler with bounded per-tenant queues.
+#[derive(Clone)]
+pub struct AdaptivePool(Arc<Mutex<State>>);
+
+struct Waiting {
+    id: u64,
+    upstream: usize,
+    deadline: Instant,
+    wake: oneshot::Sender<()>,
+}
+
+struct Account {
+    cfg: Tenant,
+    used: usize,
+    by_route: Vec<usize>,
+    queue: VecDeque<Waiting>,
+}
+
+struct State {
+    limit: usize,
+    active: usize,
+    upstream_limits: Vec<usize>,
+    upstream_used: Vec<usize>,
+    tenants: Vec<Account>,
+    cursor: usize,
+    next_id: u64,
+    // Tracks a promoted ticket even if its receiver is concurrently dropped.
+    promoted: HashSet<u64>,
+    waiting: usize,
+}
+
+struct Ticket {
+    pool: AdaptivePool,
+    tenant: usize,
+    upstream: usize,
+    // None for the direct path. Some for a queued or promoted call.
+    id: Option<u64>,
+}
+
+impl AdaptivePool {
+    /// Create once, then clone across workers. All limits count calls, not RPS.
+    pub fn new(
+        limit: usize,
+        upstream_limits: Vec<usize>,
+        configs: Vec<Tenant>,
+    ) -> Result<Self, ConfigError> {
+        let n = upstream_limits.len();
+        if limit == 0 || n == 0 || upstream_limits.contains(&0) || configs.is_empty() {
+            return Err(ConfigError::EmptyOrZero);
+        }
+        let mut remaining = limit;
+        let mut tenants = Vec::with_capacity(configs.len());
+        for (i, cfg) in configs.into_iter().enumerate() {
+            if cfg.max == 0
+                || cfg.max > limit
+                || cfg.base > cfg.max
+                || cfg.weight == 0
+                || cfg.routes.len() != n
+            {
+                return Err(ConfigError::InvalidTenant(i));
+            }
+            remaining = remaining
+                .checked_sub(cfg.base)
+                .ok_or(ConfigError::OvercommittedBases)?;
+            tenants.push(Account {
+                cfg,
+                used: 0,
+                by_route: vec![0; n],
+                queue: VecDeque::new(),
+            });
+        }
+        Ok(Self(Arc::new(Mutex::new(State {
+            limit,
+            active: 0,
+            upstream_limits,
+            upstream_used: vec![0; n],
+            tenants,
+            cursor: 0,
+            next_id: 0,
+            promoted: HashSet::new(),
+            waiting: 0,
+        }))))
+    }
+
+    /// A consistent snapshot. Call periodically rather than per request.
+    pub fn snapshot(&self) -> Snapshot {
+        let s = self.0.lock().unwrap();
+        Snapshot {
+            active: s.active,
+            by_tenant: s.tenants.iter().map(|a| a.used).collect(),
+            by_upstream: s.upstream_used.clone(),
+            queued: s.tenants.iter().map(|a| a.queue.len()).collect(),
+            above_base: s
+                .tenants
+                .iter()
+                .map(|a| a.used.saturating_sub(a.cfg.base))
+                .collect(),
+            by_route: s.tenants.iter().map(|a| a.by_route.clone()).collect(),
+        }
+    }
+
+    /// Enqueue synchronously. Drive the returned future right away, or drop it.
+    /// Waiting consumes bounded queue capacity, never an execution slot. The
+    /// returned future owns its ticket until the operation and body are done.
+    pub fn try_start<F, Fut, T, E>(
+        &self,
+        tenant: usize,
+        upstream: usize,
+        deadline: Instant,
+        operation: F,
+    ) -> Result<impl Future<Output = Result<T, Failure<E>>> + use<F, Fut, T, E>, AdmissionError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let (ticket, receiver) = self.admit(tenant, upstream, deadline)?;
+        Ok(async move {
+            let _ticket = ticket;
+            let work = async move {
+                if let Some(ready) = receiver {
+                    ready.await.map_err(|_| Failure::Deadline)?;
+                }
+                // timeout_at can poll an immediately ready future after the deadline.
+                if Instant::now() >= deadline {
+                    return Err(Failure::Deadline);
+                }
+                operation().await.map_err(Failure::Upstream)
+            };
+            match timeout_at(deadline, work).await {
+                Ok(value) if Instant::now() < deadline => value,
+                _ => Err(Failure::Deadline),
+            }
+        })
+    }
+
+    fn admit(
+        &self,
+        tenant: usize,
+        upstream: usize,
+        deadline: Instant,
+    ) -> Result<(Ticket, Option<oneshot::Receiver<()>>), AdmissionError> {
+        let mut s = self.0.lock().unwrap();
+        let now = Instant::now();
+        if deadline <= now {
+            return Err(AdmissionError::Expired);
+        }
+        let cap = s
+            .tenants
+            .get(tenant)
+            .and_then(|a| a.cfg.routes.get(upstream))
+            .ok_or(AdmissionError::UnknownRoute)?;
+        if *cap == 0 {
+            return Err(AdmissionError::Disabled);
+        }
+        let ticket = |id| Ticket {
+            pool: self.clone(),
+            tenant,
+            upstream,
+            id,
+        };
+        // Every release fills eligible queued work while holding this same lock.
+        // A new feasible job can therefore bypass only currently blocked routes.
+        if s.can_run(tenant, upstream) {
+            s.reserve(tenant, upstream);
+            return Ok((ticket(None), None));
+        }
+
+        let a = &s.tenants[tenant];
+        if a.queue.len() >= a.cfg.queue {
+            return Err(AdmissionError::QueueFull);
+        }
+        let id = s.next_id;
+        s.next_id = id.checked_add(1).ok_or(AdmissionError::TicketExhausted)?;
+        let (wake, receiver) = oneshot::channel();
+        s.tenants[tenant].queue.push_back(Waiting {
+            id,
+            upstream,
+            deadline,
+            wake,
+        });
+        s.waiting += 1;
+        Ok((ticket(Some(id)), Some(receiver)))
+    }
+}
+
+impl State {
+    fn can_run(&self, t: usize, u: usize) -> bool {
+        let a = &self.tenants[t];
+        self.active < self.limit
+            && a.used < a.cfg.max
+            && self.upstream_used[u] < self.upstream_limits[u]
+            && a.by_route[u] < a.cfg.routes[u]
+    }
+
+    fn reserve(&mut self, t: usize, u: usize) {
+        debug_assert!(self.can_run(t, u));
+        self.active += 1;
+        self.upstream_used[u] += 1;
+        self.tenants[t].used += 1;
+        self.tenants[t].by_route[u] += 1;
+    }
+
+    // Compare the normalized occupancy AFTER granting the next slot. Use
+    // integer cross products so large weights and ties remain deterministic.
+    fn prefers(&self, left: usize, right: usize) -> bool {
+        fn score(a: &Account) -> (bool, u128, u128) {
+            if a.used < a.cfg.base {
+                (true, a.used as u128 + 1, a.cfg.base as u128)
+            } else {
+                (
+                    false,
+                    (a.used - a.cfg.base) as u128 + 1,
+                    a.cfg.weight as u128,
+                )
+            }
+        }
+        let (lp, ln, ld) = score(&self.tenants[left]);
+        let (rp, rn, rd) = score(&self.tenants[right]);
+        if lp != rp {
+            return lp;
+        }
+        ln * rd < rn * ld
+    }
+
+    fn choose(&self, now: Instant) -> Option<(usize, usize)> {
+        let mut best: Option<(usize, usize)> = None;
+        let n = self.tenants.len();
+        for offset in 0..n {
+            let t = (self.cursor + offset) % n;
+            let a = &self.tenants[t];
+            if a.queue.is_empty() || a.used >= a.cfg.max {
+                continue;
+            }
+            // FIFO among eligible jobs. A stalled API cannot block another
+            // API at the back of the same tenant's queue.
+            let pos = a
+                .queue
+                .iter()
+                .position(|w| w.deadline > now && self.can_run(t, w.upstream));
+            if let Some(i) = pos {
+                if best
+                    .map(|(other, _)| self.prefers(t, other))
+                    .unwrap_or(true)
+                {
+                    best = Some((t, i));
+                }
+            }
+        }
+        best
+    }
+
+    fn dispatch(&mut self) -> Vec<oneshot::Sender<()>> {
+        let mut notifications = Vec::new();
+        while self.waiting > 0 && self.active < self.limit {
+            let Some((t, i)) = self.choose(Instant::now()) else {
+                break;
+            };
+            let job = self.tenants[t].queue.remove(i).unwrap();
+            self.waiting -= 1;
+            self.reserve(t, job.upstream);
+            self.cursor = (t + 1) % self.tenants.len();
+            self.promoted.insert(job.id);
+            notifications.push(job.wake);
+        }
+        notifications
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let mut s = self.pool.0.lock().unwrap();
+        let t = self.tenant;
+        let u = self.upstream;
+        if let Some(id) = self.id {
+            if !s.promoted.remove(&id) {
+                // A cancelled queued ticket never owned a running slot.
+                let pos = s.tenants[t].queue.iter().position(|w| w.id == id).unwrap();
+                let stale = s.tenants[t].queue.remove(pos);
+                s.waiting -= 1;
+                drop(s);
+                drop(stale); // dropping a sender can invoke a waker
+                return;
+            }
+        }
+        s.active -= 1;
+        s.upstream_used[u] -= 1;
+        s.tenants[t].used -= 1;
+        s.tenants[t].by_route[u] -= 1;
+        let notifications = s.dispatch();
+        drop(s);
+        for wake in notifications {
+            // The receiver may have gone away after promotion. Its own ticket
+            // then releases the reserved slot, even when never polled again.
+            let _ = wake.send(());
+        }
+    }
+}

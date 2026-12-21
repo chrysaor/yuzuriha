@@ -1,0 +1,17 @@
+[package]
+name = "yuzuriha"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/chrysaor/yuzuriha"
+description = "Bounded, tenant-aware concurrency for outbound calls on Tokio"
+keywords = ["tokio", "concurrency", "backpressure", "multitenancy", "async"]
+categories = ["asynchronous", "concurrency"]
+include = ["/src", "/tests", "/examples", "/README.md", "/LICENSE-*", "/CHANGELOG.md"]
+
+[dependencies]
+tokio = { version = "1.47", default-features = false, features = ["sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "test-util"] }

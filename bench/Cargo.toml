@@ -1,0 +1,11 @@
+[package]
+name = "yuzuriha-loopback"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+yuzuriha = { path = ".." }
+tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "net", "io-util"] }
+reqwest = { version = "0.13", default-features = false }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
