@@ -67,6 +67,8 @@ tenant busy, and inject a stalled shared route. Record per-tenant completions,
 queue p99, rejections, expired waits and time to regain base. Fixed-pool
 results do not establish performance of this new scheduler.
 
+See [observing saturation](observability.md) for host-side gauges and outcome accounting.
+
 ## Sizing a single process
 
 Suppose two tenants share 64 calls. Give each a base of 24, a maximum of
