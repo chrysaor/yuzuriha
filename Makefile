@@ -32,3 +32,8 @@ scheduler-smoke:
 .PHONY: consumer
 consumer:
 	sh verification/package.sh
+
+.PHONY: security
+security:
+	cargo deny --locked check
+	cargo deny --locked --manifest-path bench/Cargo.toml --config deny.toml check
