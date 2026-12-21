@@ -64,9 +64,9 @@ actor adds one and returns 42. The example asserts the exact tenant and
 route during the call and the original snapshot after completion.
 
 The host owns the callback, authenticated tenant, upstream and absolute
-Tokio deadline. The ID is an ASCII identifier of 1–128 letters, digits,
+Tokio deadline. The host must authorize one exact object ID for the authenticated tenant before constructing the grant. Rust checks equality before admission. The ID is an ASCII identifier of 1–128 letters, digits,
 underscores or hyphens. Validate object-level access in the callback.
-An accepted identifier consumes the grant even if admission fails.
+A syntactically valid identifier consumes the grant even if it is unauthorized or admission fails.
 The callback returns an i32 or a generic error. No endpoint, credentials
 or arbitrary error payload crosses the bridge.
 

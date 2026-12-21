@@ -87,3 +87,5 @@ a blocked call never reaches the broker, an unsupported worker is refused,
 a killed worker cannot commit a late result, and its peer continues to work.
 Keep the test logs and residual risks with the reviewer decision. The Rust
 admission tests alone cannot establish these properties.
+
+The [two-tenant broker fixture](../bench/broker/README.md) checks host authorization, response bounds and redirect denial with synthetic credentials.

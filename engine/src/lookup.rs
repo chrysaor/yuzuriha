@@ -14,9 +14,11 @@ pub struct Lookup {
     tenant: usize,
     upstream: usize,
     deadline: Instant,
+    allowed_id: String,
     handler: Box<dyn FnOnce(String) -> Response + Send>,
 }
 impl Lookup {
+    /// Bind an object ID authorized by the host for this tenant.
     /// The handler runs only after admission. Include the entire bounded read
     /// in its future and never detach work. The deadline includes preparation.
     pub fn new<F, Fut>(
@@ -24,6 +26,7 @@ impl Lookup {
         tenant: usize,
         upstream: usize,
         deadline: Instant,
+        allowed_id: impl Into<String>,
         handler: F,
     ) -> Self
     where
@@ -35,6 +38,7 @@ impl Lookup {
             tenant,
             upstream,
             deadline,
+            allowed_id: allowed_id.into(),
             handler: Box::new(move |id| Box::pin(handler(id))),
         }
     }
@@ -67,12 +71,16 @@ fn begin(
     lookup: Lookup,
     id: String,
 ) -> Result<impl Future<Output = Result<i32, JsErrorBox>>, JsErrorBox> {
+    if id != lookup.allowed_id {
+        return Err(JsErrorBox::generic("lookup denied"));
+    }
     let Lookup {
         pool,
         tenant,
         upstream,
         deadline,
         handler,
+        ..
     } = lookup;
     let job = pool
         .try_start(tenant, upstream, deadline, move || handler(id))
@@ -118,7 +126,7 @@ mod tests {
         let at = Instant::now() + Duration::from_secs(10);
         let start = || {
             begin(
-                Lookup::new(p.clone(), 0, 0, at, |_| pending()),
+                Lookup::new(p.clone(), 0, 0, at, "x", |_| pending()),
                 "x".to_owned(),
             )
             .unwrap()

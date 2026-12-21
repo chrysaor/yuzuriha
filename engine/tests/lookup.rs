@@ -25,7 +25,7 @@ fn host_lookup_obeys_the_pool() {
     let p = policy(0);
     let empty = p.snapshot();
     let probe = p.clone();
-    let lookup = Lookup::new(p.clone(), 0, 0, deadline(), move |id| async move {
+    let lookup = Lookup::new(p.clone(), 0, 0, deadline(), "demo", move |id| async move {
         assert_eq!(id, "demo");
         assert_eq!(probe.snapshot().active, 1);
         tokio::task::yield_now().await;
@@ -48,7 +48,7 @@ fn host_lookup_obeys_the_pool() {
     let calls = Arc::new(AtomicUsize::new(0));
     let capability = |pool: &AdaptivePool, route, at| {
         let count = calls.clone();
-        Lookup::new(pool.clone(), 0, route, at, move |_| async move {
+        Lookup::new(pool.clone(), 0, route, at, "demo", move |_| async move {
             count.fetch_add(1, Ordering::Relaxed);
             Ok(1)
         })
@@ -77,6 +77,14 @@ fn host_lookup_obeys_the_pool() {
             r#""lookup denied""#
         );
     }
+    // A valid identifier can still belong to a different tenant. This must
+    // be denied even while the pool is free and without entering the handler.
+    let foreign = catch_error.replace("ctx.input.id", "'foreign'");
+    assert_eq!(
+        invoke(&foreign, capability(&p, 0, deadline())).unwrap(),
+        r#""lookup denied""#
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
     let hold = p
         .try_start(0, 0, deadline(), pending::<Result<(), ()>>)
         .unwrap();
@@ -87,8 +95,8 @@ fn host_lookup_obeys_the_pool() {
     drop(hold);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     let duplicate = r#"export default async function run(ctx) {
-        await ctx.tools.lookup("a");
-        try { return await Deno.core.ops.op_yuzuriha_lookup("b"); }
+        await ctx.tools.lookup("demo");
+        try { return await Deno.core.ops.op_yuzuriha_lookup("demo"); }
         catch (error) { return error.message; }
     }"#;
     assert_eq!(
@@ -96,10 +104,12 @@ fn host_lookup_obeys_the_pool() {
         r#""lookup denied""#
     );
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    let failed = Lookup::new(p.clone(), 0, 0, deadline(), |_| async { Err(()) });
+    let failed = Lookup::new(p.clone(), 0, 0, deadline(), "demo", |_| async { Err(()) });
     assert_eq!(invoke(catch_error, failed).unwrap(), r#""lookup failed""#);
     let stall = |pool: &AdaptivePool, at| {
-        Lookup::new(pool.clone(), 0, 0, at, |_| pending::<Result<i32, ()>>())
+        Lookup::new(pool.clone(), 0, 0, at, "demo", |_| {
+            pending::<Result<i32, ()>>()
+        })
     };
     let at = Instant::now() + Duration::from_millis(150);
     assert_eq!(
@@ -121,7 +131,7 @@ fn host_lookup_obeys_the_pool() {
             ("return 1n;", Err(Error::InvalidResult)),
         ] {
             let src = format!(
-                "export default async function run(ctx) {{ void ctx.tools.lookup('x'); {ending} }}"
+                "export default async function run(ctx) {{ void ctx.tools.lookup('demo'); {ending} }}"
             );
             assert_eq!(invoke(&src, stall(&pool, deadline())), expected);
             assert_eq!(pool.snapshot(), start);

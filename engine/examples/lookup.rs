@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let idle = pool.snapshot();
     let at = Instant::now() + Duration::from_secs(5);
     let probe = pool.clone();
-    let lookup = Lookup::new(pool.clone(), 1, 1, at, move |id| async move {
+    let lookup = Lookup::new(pool.clone(), 1, 1, at, "demo", move |id| async move {
         assert_eq!(probe.snapshot().by_route, [vec![0, 0], vec![0, 1]]);
         tokio::task::yield_now().await;
         match id.as_str() {

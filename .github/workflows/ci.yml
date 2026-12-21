@@ -64,3 +64,4 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - run: make engine-check
+      - run: make broker-check

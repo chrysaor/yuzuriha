@@ -54,8 +54,19 @@ engine-check:
 	cargo run --locked --manifest-path engine/Cargo.toml --example run
 	cargo run --locked --manifest-path engine/Cargo.toml --example lookup
 
-engine-security:
+engine-security: check-engine-deps check-broker-deps
+
+.PHONY: check-engine-deps check-broker-deps
+check-engine-deps: manifest=engine/Cargo.toml
+check-broker-deps: manifest=bench/broker/Cargo.toml
+check-engine-deps check-broker-deps:
 	@test "$$(date -u +%Y%m%d)" -le 20270131 || { echo "Review RUSTSEC-2024-0436 before continuing"; exit 1; }
-	@cargo tree --manifest-path engine/Cargo.toml --locked -i paste --depth 1 --prefix none | grep -Fx 'v8 v158.1.0'
-	@cargo tree --manifest-path engine/Cargo.toml --locked -i paste --depth 0 --prefix none | grep -Fx 'paste v1.0.15 (proc-macro)'
-	cargo deny --locked --manifest-path engine/Cargo.toml --config engine/deny.toml check
+	@cargo tree --manifest-path $(manifest) --locked -i paste --depth 1 --prefix none | grep -Fx 'v8 v158.1.0'
+	@cargo tree --manifest-path $(manifest) --locked -i paste --depth 0 --prefix none | grep -Fx 'paste v1.0.15 (proc-macro)'
+	cargo deny --locked --manifest-path $(manifest) --config engine/deny.toml check
+
+.PHONY: broker-check
+broker-check:
+	cargo fmt --manifest-path bench/broker/Cargo.toml --check
+	cargo clippy --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked --all-targets -- -D warnings
+	cargo test --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked
