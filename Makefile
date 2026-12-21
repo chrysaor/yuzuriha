@@ -1,6 +1,6 @@
 .PHONY: verify fmt clippy test doc shift loopback
 
-verify: fmt clippy test doc shift scheduler-smoke
+verify: fmt clippy test doc shift scheduler-smoke typescript-check
 
 fmt:
 	cargo fmt --all --check
@@ -37,3 +37,11 @@ consumer:
 security:
 	cargo deny --locked check
 	cargo deny --locked --manifest-path bench/Cargo.toml --config deny.toml check
+	cargo deny --locked --manifest-path typescript/Cargo.toml --config deny.toml check
+
+.PHONY: typescript-check
+typescript-check:
+	cargo fmt --manifest-path typescript/Cargo.toml --check
+	cargo clippy --locked --manifest-path typescript/Cargo.toml --all-targets -- -D warnings
+	cargo test --locked --manifest-path typescript/Cargo.toml
+	node typescript/tests/fixture.mjs

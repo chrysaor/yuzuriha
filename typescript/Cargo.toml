@@ -1,0 +1,17 @@
+[package]
+name = "yuzuriha-typescript"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+oxc_allocator = "=0.163.0"
+oxc_ast = "=0.163.0"
+oxc_ast_visit = "=0.163.0"
+oxc_codegen = "=0.163.0"
+oxc_parser = "=0.163.0"
+oxc_semantic = "=0.163.0"
+oxc_span = "=0.163.0"
+oxc_transformer = "=0.163.0"

@@ -31,7 +31,7 @@ engine. See [security boundaries](docs/security.md) for the full model.
 ## Release checks
 
 - Run `make security` with cargo-deny 0.20.2 against the exact candidate.
-  Review the root and benchmark results independently. An unavailable
+  Review the core, benchmark and TypeScript results independently. An unavailable
   database, failed download or interrupted scanner leaves the check incomplete.
 - Record the candidate SHA, tool versions, advisory database revision,
   scan output, archive file list and checksum in the release evidence.

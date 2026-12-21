@@ -118,6 +118,13 @@ A base is a priority under contention. A saturated route can delay a tenant
 indefinitely. The core controls concurrent calls within one pool. Rate limits,
 retries, distributed quotas and JavaScript isolation belong to the host.
 
+## TypeScript experiment
+
+The separate [TypeScript package](https://github.com/chrysaor/yuzuriha/tree/main/typescript)
+prepares a trusted async actor as JavaScript ESM. Run `make typescript-check`
+to verify the reviewed lookup fixture with Node.js. Script execution and
+isolation are outside the Tokio library.
+
 ## Verify and contribute
 
 Run `make verify` for formatting, Clippy, tests, docs and scheduler checks.

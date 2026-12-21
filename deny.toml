@@ -8,6 +8,8 @@ yanked = "deny"
 [licenses]
 allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0"]
 confidence-threshold = 0.8
+# Oxc transformer dependency. Review again on version change.
+exceptions = [{ name = "hmac-sha1-compact", version = "=1.1.10", allow = ["ISC"] }]
 
 [bans]
 multiple-versions = "allow"

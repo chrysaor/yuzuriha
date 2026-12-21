@@ -14,7 +14,7 @@ This policy governs contributions here. Downstream users choose their own tools.
 
 ## Checks
 
-Install Rust with rustup and run `make verify` at the repository root.
+Install Rust with rustup and Node.js 24 for the trusted TypeScript fixture. Run `make verify` at the repository root.
 The toolchain file pins development tools. Run `cargo +1.85.0 test --locked`
 with Rust 1.85.0 installed to check the minimum supported version.
 Keep public examples executable and English documentation in sync with the API.
