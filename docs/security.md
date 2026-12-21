@@ -43,3 +43,46 @@ separately from the Rust library.
 
 See the [V8 embedding guide](https://v8.dev/docs/embed) and
 [V8 sandbox design](https://v8.dev/blog/sandbox).
+
+### Trust matrix for a future V8 host
+
+| Mechanism | What it separates | What the host still has to enforce |
+| --- | --- | --- |
+| Context | JavaScript globals within a VM | Native bindings, shared handles, secrets, CPU and memory remain host concerns. |
+| Isolate | VM state and heap | Prevent cross-domain backing stores and native references. Terminating a shared isolate can disrupt every actor on it. |
+| V8 sandbox | Selected engine memory within the same process | Verify effective build and runtime configuration. It grants no application-level authorization. |
+| Worker process | Address space and crash scope | Restrict inherited handles, OS identity, IPC, resource ceilings and restart behavior. |
+| OS sandbox per trust domain | Access to explicitly permitted OS resources | Review policy enforcement, kernel exposure, host-side capabilities and timing or shared-resource side channels. |
+
+No engine, version, platform, build flags or sandbox
+configuration have been qualified. No script execution mode is available.
+A trusted prototype may share a worker only among actors allowed to fail
+together. Never downgrade an untrusted request to a shared worker.
+
+For any future host, the supervisor must complete these checks before
+accepting the first script or loading tenant data.
+
+1. Resolve the trust domain from authenticated host state. Refuse unknown
+   identities. For an untrusted domain require a dedicated sandboxed worker
+   process. Forbid shared writable memory across domains.
+2. Start without ambient file, network, environment, subprocess or native
+   extension access. Pass only bounded, schema-checked messages over explicit
+   IPC. Keep transport credentials in a separate trusted broker. Validate
+   tenant, tool, worker generation and actor generation on each reply.
+3. Require independently enforced CPU, wall-time, memory and completion
+   quotas. A watchdog outside the worker owns termination. Invalidate the
+   generation before replacement and cap restart frequency. Never replay
+   an uncertain remote write as part of automatic recovery.
+4. Match the exact engine revision, embedder revision, native bindings,
+   build flags, observed sandbox state, OS policy and architecture against
+   an independently reviewed qualification record. A missing, stale or
+   mismatched record must stop startup before a script runs.
+5. Monitor upstream security fixes. Disable affected modes until patched
+   and requalified. Test the disable switch and re-run denial, isolation
+   and recovery cases after changes to the engine, bindings or OS policy.
+
+Qualification must show that two domains cannot exchange synthetic secrets,
+a blocked call never reaches the broker, an unsupported worker is refused,
+a killed worker cannot commit a late result, and its peer continues to work.
+Keep the test logs and residual risks with the reviewer decision. The Rust
+admission tests alone cannot establish these properties.
