@@ -39,24 +39,41 @@ pub enum Failure<E> {
     Upstream(E),
 }
 
-fn permits(limit: usize) -> Arc<Semaphore> {
-    assert!((1..=Semaphore::MAX_PERMITS).contains(&limit));
-    Arc::new(Semaphore::new(limit))
+mod error;
+pub use error::InvalidLimit;
+
+fn permits(limit: usize) -> Result<Arc<Semaphore>, InvalidLimit> {
+    if !(1..=Semaphore::MAX_PERMITS).contains(&limit) {
+        return Err(InvalidLimit(limit));
+    }
+    Ok(Arc::new(Semaphore::new(limit)))
 }
 
 impl Pool {
+    /// # Panics
     /// Panics if the limit is zero or exceeds Tokio's semaphore limit.
     pub fn new(limit: usize) -> Self {
-        Self(permits(limit))
+        Self::try_new(limit).expect("invalid pool limit")
+    }
+
+    /// Validate a configured limit in 1..=Tokio's semaphore maximum.
+    pub fn try_new(limit: usize) -> Result<Self, InvalidLimit> {
+        permits(limit).map(Self)
     }
 
     /// Allocate once per configured dependency. Cloning shares both budgets.
+    /// # Panics
     /// Panics if the limit is zero or exceeds Tokio's semaphore limit.
     pub fn lane(&self, limit: usize) -> Lane {
-        Lane {
+        self.try_lane(limit).expect("invalid lane limit")
+    }
+
+    /// Create a shared lane or return the invalid configured limit.
+    pub fn try_lane(&self, limit: usize) -> Result<Lane, InvalidLimit> {
+        Ok(Lane {
             global: self.clone(),
-            local: permits(limit),
-        }
+            local: permits(limit)?,
+        })
     }
 
     /// Currently free slots in this budget. This value can change immediately.
@@ -76,6 +93,8 @@ impl Lane {
     /// Include body consumption in `operation`. Do not detach work inside it.
     /// CPU-bound or blocking operations cannot be preempted by timeout_at.
     ///
+    /// Rejection order is expiry, lane capacity, then pool capacity.
+    /// A pool rejection rolls back the lane permit.
     /// Both permits are reserved before this method returns.
     /// Admission at or after the deadline fails synchronously. Once admitted,
     /// the operation is skipped if the deadline has elapsed before dispatch.

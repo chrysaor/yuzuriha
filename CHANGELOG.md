@@ -6,3 +6,6 @@
 - Share idle capacity between tenants using bounded queues, base priorities,
   weighted surplus allocation and independent upstream limits.
 - Cover waiting and execution with one deadline and release reservations on drop.
+- Add fallible fixed constructors `Pool::try_new` and `Pool::try_lane` for
+  configuration inputs. Existing constructors keep their panic behavior.
+- Implement standard error reporting and preserve typed upstream error sources.

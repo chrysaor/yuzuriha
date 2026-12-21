@@ -174,6 +174,8 @@ impl AdaptivePool {
     /// Waiting consumes bounded queue capacity, never an execution slot. The
     /// returned future owns its ticket until the operation and body are done.
     ///
+    /// Check expiry, route existence and route enablement in that order.
+    /// If no grant fits, check queue space before allocating a ticket ID.
     /// Direct grants and promoted waiters own slots even before the next poll.
     /// Expired waiters are skipped but still count toward the queue limit until
     /// polled to completion or dropped. Use a time-enabled Tokio runtime.

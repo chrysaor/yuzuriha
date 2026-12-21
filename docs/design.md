@@ -182,3 +182,21 @@ A cap on one bad origin alone cannot guarantee fairness among many failing origi
 - [Envoy circuit breaking](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/circuit_breaking)
 - [Envoy adaptive concurrency](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/adaptive_concurrency_filter)
 - [AWS on retries and backoff](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)
+
+## Public API before 0.1
+
+For configuration loaded at startup, use `Pool::try_new` and `Pool::try_lane`.
+Both return `InvalidLimit` for zero or a value above Tokio's semaphore maximum.
+The existing `new` and `lane` signatures remain available for known-valid
+constants and panic on invalid limits. Adaptive configuration stays fallible.
+
+Keep tenant and snapshot literals and exhaustive error matches available.
+Adding a required field or enum variant therefore needs a breaking release.
+Match variants for control flow. Display text can change. The outer
+`Failure` message omits upstream details. Its error source may contain
+sensitive data, so redact before logging the chain.
+
+An operation may borrow local data when awaited in scope. An owned, Send,
+static job may move to a Tokio task after the original pool or lane is dropped.
+Poll both kinds with Tokio time enabled. The [consumer tests](../tests/api.rs)
+check these lifetimes, rejection precedence and the upstream error source.
