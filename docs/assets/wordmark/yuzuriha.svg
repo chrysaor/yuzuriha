@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 91 23" width="728" height="184" role="img" aria-labelledby="title" shape-rendering="crispEdges">
+  <title id="title">Yuzuriha</title>
+  <defs>
+    <linearGradient id="amber" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff4bf"/>
+      <stop offset=".46" stop-color="#ffca71"/>
+      <stop offset=".46" stop-color="#ffa34e"/>
+      <stop offset="1" stop-color="#f17839"/>
+    </linearGradient>
+    <g id="letters" fill-rule="evenodd">
+      <path d="M3 4h4v4h1v2h2V8h1V4h4v5h-1v2h-2v2h-1v5H7v-5H6v-2H4V9H3Z"/>
+      <path id="u" d="M16 8h3v7h3V8h3v10h-3v-1h-1v1h-4v-1h-1Z"/>
+      <path d="M27 8h9v3h-1v1h-1v1h-1v1h-1v1h4v3h-9v-3h1v-1h1v-1h1v-1h1v-1h-4Z"/>
+      <use xlink:href="#u" x="22"/>
+      <path d="M49 8h3v1h1V8h4v3h-4v1h-1v6h-3Z"/>
+      <path d="M59 9h3v9h-3Z"/>
+      <path d="M64 4h3v5h1V8h4v1h1v9h-3v-7h-3v7h-3Z"/>
+      <path d="M76 8h7v1h1v9h-3v-1h-1v1h-4v-1h-1v-5h1v-1h5v-1h-5Zm2 5v2h3v-2Z"/>
+    </g>
+    <path id="leaf" d="M58 7V4h1V3h2V2h3v3h-1v1h-2v1Z"/>
+  </defs>
+  <g stroke="#391c2b" fill="#391c2b" stroke-width="2">
+    <use xlink:href="#letters" y="2"/>
+    <use xlink:href="#letters"/>
+    <use xlink:href="#leaf"/>
+  </g>
+  <use xlink:href="#letters" y="1" fill="#aa472c"/>
+  <use xlink:href="#letters" fill="url(#amber)"/>
+  <use xlink:href="#leaf" fill="#bade46"/>
+  <path fill="#44833e" d="M58 7V6h2V5h2V4h1v2h-2v1Z"/>
+  <path fill="#ffbf29" d="M87 5h1v2h2v1h-2v2h-1V8h-2V7h2Z"/>
+</svg>
