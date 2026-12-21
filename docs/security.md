@@ -89,3 +89,33 @@ Keep the test logs and residual risks with the reviewer decision. The Rust
 admission tests alone cannot establish these properties.
 
 The [two-tenant broker fixture](../bench/broker/README.md) checks host authorization, response bounds and redirect denial with synthetic credentials.
+
+### Reproduce the disabled-mode checks
+
+Run `make isolation-check` in a clean, disposable checkout without secrets.
+The broker binds ephemeral loopback listeners. The command records the commit,
+worktree warning if applicable, UTC time, host kernel, architecture, Rust
+toolchain and locked V8 binding features in the build log. The
+[trust test](../engine/tests/trust.rs) prints the linked V8 version and
+the JSON and promise budgets. Cargo features alone cannot verify native
+compiler flags or the effective sandbox state.
+
+The suite covers core tenant admission, rejected tool calls, deadline and
+promise exhaustion, peer progress during a blocked lookup, worker replacement
+and two synthetic HTTP identities. Before and after a successful reviewed
+invocation, all three entry points must deny untrusted execution. Even a
+valid lookup grant must produce zero callbacks on denial. The default trust
+mode must stay closed. No switch enables untrusted work.
+
+**Decision — disabled.** No independent reviewer has approved a configuration.
+No OS policy is installed by this suite. Native sandbox status, CPU quotas,
+process memory, heap and external buffer limits remain unverified. The
+supervisor is a test fixture. Passing CI cannot authorize a deployment.
+
+For each proposed configuration, retain the clean commit and CI run, artifact
+digest, native flags, observed sandbox state, OS policy revision, measured
+limits, residual risks and independent reviewer's dated decision. Repeat the
+checks for each engine, binding, build or host policy change. If any evidence
+is missing or regresses, stop routing new work, revoke outstanding grants,
+retire affected workers and restore the disabled configuration. Rerun the
+denial checks before resuming reviewed fixtures. Never retry uncertain writes.

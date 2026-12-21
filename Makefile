@@ -50,7 +50,7 @@ typescript-check:
 engine-check:
 	cargo fmt --manifest-path engine/Cargo.toml --check
 	cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets -- -D warnings
-	cargo test --locked --manifest-path engine/Cargo.toml
+	cargo test --locked --manifest-path engine/Cargo.toml -- --show-output
 	cargo run --locked --manifest-path engine/Cargo.toml --example run
 	cargo run --locked --manifest-path engine/Cargo.toml --example lookup
 
@@ -70,3 +70,11 @@ broker-check:
 	cargo fmt --manifest-path bench/broker/Cargo.toml --check
 	cargo clippy --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked --all-targets -- -D warnings
 	cargo test --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked
+
+.PHONY: isolation-check
+isolation-check:
+	sh verification/isolation.sh
+	cargo test --locked --test isolation
+	$(MAKE) engine-check
+	$(MAKE) broker-check
+	@echo "Reviewed fixture checks passed. Untrusted execution remains disabled."

@@ -1,0 +1,83 @@
+//! Exercise the disabled mode on both sides of a successful reviewed turn.
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use yuzuriha::{AdaptivePool, Tenant};
+use yuzuriha_engine::{
+    Error, JSON_LIMIT, Lookup, PROMISE_LIMIT, Trust, execute, execute_until, execute_with_lookup,
+};
+
+const SOURCE: &str = include_str!("../../typescript/examples/lookup.ts");
+const INPUT: &str = r#"{"id":"demo"}"#;
+
+#[test]
+fn untrusted_stays_disabled_across_reviewed_turns() {
+    assert_eq!(Trust::default(), Trust::Untrusted);
+    let tenant = Tenant {
+        base: 1,
+        max: 1,
+        queue: 0,
+        weight: 1,
+        routes: vec![1],
+    };
+    let pool = AdaptivePool::new(1, vec![1], vec![tenant]).unwrap();
+    let empty = pool.snapshot();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let grant = || {
+        let count = calls.clone();
+        Lookup::new(
+            pool.clone(),
+            0,
+            0,
+            deadline().into(),
+            "demo",
+            move |_| async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(41)
+            },
+        )
+    };
+
+    let check_denial = || {
+        let before = calls.load(Ordering::SeqCst);
+        let denied = Err(Error::UnsupportedTrust);
+        assert_eq!(execute(Trust::default(), SOURCE, INPUT), denied);
+        assert_eq!(
+            execute_with_lookup(Trust::Untrusted, SOURCE, INPUT, grant()),
+            denied
+        );
+        assert_eq!(
+            execute_until(Trust::Untrusted, SOURCE, INPUT, Some(grant()), deadline()),
+            denied
+        );
+        // Trust is checked before deadlines, input decoding or compilation.
+        assert_eq!(
+            execute_until(Trust::default(), "!", "!", Some(grant()), Instant::now()),
+            denied
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), before);
+        assert_eq!(pool.snapshot(), empty);
+    };
+    check_denial();
+    assert_eq!(
+        execute_with_lookup(Trust::Reviewed, SOURCE, INPUT, grant()).unwrap(),
+        "42"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(pool.snapshot(), empty);
+    check_denial();
+
+    println!(
+        "runtime_v8={} os={} arch={} json_bytes={} promise_initializations={}",
+        deno_core::v8::V8::get_version(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        JSON_LIMIT,
+        PROMISE_LIMIT
+    );
+}
