@@ -23,7 +23,8 @@ jobs:
       - run: rustup toolchain install
       - run: make verify
       - run: cargo test --locked --manifest-path bench/Cargo.toml --bin yuzuriha-loopback local_accounting
-      - run: cargo package --locked
+      - run: rustup toolchain install 1.85.0 --profile minimal
+      - run: make consumer
   test:
     strategy:
       fail-fast: false

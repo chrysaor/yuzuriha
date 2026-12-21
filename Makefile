@@ -28,3 +28,7 @@ loopback:
 .PHONY: scheduler-smoke
 scheduler-smoke:
 	cargo run --locked --manifest-path bench/Cargo.toml --bin scheduler -- --smoke > /dev/null
+
+.PHONY: consumer
+consumer:
+	sh verification/package.sh

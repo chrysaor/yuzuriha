@@ -22,3 +22,14 @@ Use only local or explicitly authorized endpoints for load tests.
 
 Unless explicitly stated otherwise, contributions are dual licensed under
 MIT or Apache-2.0 at the recipient's option.
+
+## Packaged consumer
+
+With Rust 1.85.0 installed, run `make consumer` from a clean checkout.
+This extracts the Cargo archive to a fresh directory under `target`, checks
+the packaged examples, replay and doctests, and builds an external consumer.
+Its two lockfiles select the minimum Tokio 1.47.0 and a current 1.55.0
+resolution. The consumer enables no Tokio features itself. Only Tokio
+`sync` and `time` and its pin-project-lite dependency belong in the normal
+graph. Review any new features or packages before updating that check.
+Refresh both consumer lockfiles when changing the Yuzuriha version.

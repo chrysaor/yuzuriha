@@ -1,0 +1,10 @@
+[package]
+name = "yuzuriha-consumer"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.85"
+
+[dependencies]
+yuzuriha = { path = "package" }
+tokio = { version = "1.47", default-features = false }
