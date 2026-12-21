@@ -42,3 +42,42 @@ Smoke mode uses smaller counts and one sample. No timing threshold runs in CI.
   latency only with instrumentation disabled (`allocations_op` is null).
 - Every sample checks permit recovery or a fully drained snapshot. These
   measurements say nothing about HTTP throughput or end-to-end service latency.
+
+## Matched HTTP workloads
+
+Run `make loopback` for the short comparison. The full local profile uses six
+warmup seconds followed by 15 measured seconds for each mode and schedule.
+
+```sh
+cargo build --release --locked --manifest-path bench/Cargo.toml --bin yuzuriha-loopback
+bench/target/release/yuzuriha-loopback --full
+```
+
+To isolate the fixture in its own local process, run the binary with
+`--serve` in one terminal. Prefix the client command in another terminal
+with the printed `FIXTURE_PORTS` assignment. Stop the server after the run.
+Use one client at a time. Both listeners and client destinations stay on
+IPv4 loopback. The fixture responds after 50 ms or stalls before headers.
+The two processes still compete for the same machine.
+
+Each mode uses four Tokio workers, one reused reqwest 0.13 HTTP/1 client,
+no proxy, redirects or retries, a 256-byte response, a 16 KiB body bound and
+a two-second budget measured from the scheduled arrival through body read.
+The exact dependency versions are in `bench/Cargo.lock`. Full schedules offer
+10,000 healthy calls/s or 11,000 healthy plus 1,000 stalled calls/s.
+Smoke mode scales rates down by 100 and uses one second without warmup.
+
+Bare reqwest is a transport reference. All modes discard arrivals at the
+32,768-task safety ceiling and count these as overflow. The four admission
+controls cap shared occupancy at 1,024, healthy at 1,024 and stalled at 64.
+Tokio tries two owned permits. Tower 0.5 wraps nested concurrency limits
+in LoadShed and drops the per-call service to roll back partial readiness.
+Fixed lanes reject synchronously. Adaptive uses one tenant with zero queue.
+No control buffers requests. Each accepted job is boxed once by the driver.
+
+Offers and terminal outcomes follow scheduled arrivals in the measured
+window and include drain time. Generator delay is measured before admission.
+Successful latency starts at the scheduled instant. Completion buckets use
+finish time, so they may include warmup requests and exclude late finishes.
+Fixture receives use counter deltas across the whole run, including warmup.
+The fixed order and shared hardware make this a local comparison only.

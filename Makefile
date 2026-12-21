@@ -8,11 +8,12 @@ fmt:
 
 clippy:
 	cargo clippy --locked --all-targets -- -D warnings
-	cargo clippy --locked --manifest-path bench/Cargo.toml --all-features -- -D warnings
+	cargo clippy --locked --manifest-path bench/Cargo.toml --all-targets --all-features -- -D warnings
 
 test:
 	cargo test --locked --all-targets
 	cargo test --locked --doc
+	cargo test --locked --manifest-path bench/Cargo.toml --bin yuzuriha-loopback -- --skip local_accounting
 
 doc:
 	RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
