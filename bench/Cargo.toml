@@ -1,5 +1,6 @@
 [package]
 name = "yuzuriha-loopback"
+default-run = "yuzuriha-loopback"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -9,3 +10,7 @@ yuzuriha = { path = ".." }
 tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "net", "io-util"] }
 reqwest = { version = "0.13", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+stats_alloc = { version = "0.1.10", optional = true }
+
+[features]
+stats_alloc = ["dep:stats_alloc"]

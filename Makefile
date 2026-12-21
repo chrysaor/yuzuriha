@@ -1,6 +1,6 @@
 .PHONY: verify fmt clippy test doc shift loopback
 
-verify: fmt clippy test doc shift
+verify: fmt clippy test doc shift scheduler-smoke
 
 fmt:
 	cargo fmt --all --check
@@ -8,7 +8,7 @@ fmt:
 
 clippy:
 	cargo clippy --locked --all-targets -- -D warnings
-	cargo clippy --locked --manifest-path bench/Cargo.toml -- -D warnings
+	cargo clippy --locked --manifest-path bench/Cargo.toml --all-features -- -D warnings
 
 test:
 	cargo test --locked --all-targets
@@ -22,3 +22,7 @@ shift:
 
 loopback:
 	cargo run --locked --release --manifest-path bench/Cargo.toml
+
+.PHONY: scheduler-smoke
+scheduler-smoke:
+	cargo run --locked --manifest-path bench/Cargo.toml --bin scheduler -- --smoke > /dev/null
