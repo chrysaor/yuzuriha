@@ -99,3 +99,15 @@ The owner cannot interrupt compiler work, native blocking callbacks or
 destructors. Terminating JavaScript is best effort. This is a wall timer,
 not a CPU quota. Process memory, external buffers, JS promise counts and
 OS containment remain outside this experiment.
+
+The [supervisor test](tests/supervisor.rs) deliberately blocks a native
+lookup in a separate child. The test parent revokes the turn at its outer
+deadline, kills and reaps the child, then starts one fresh child on a
+different task. It rejects the old buffered result and checks worker and
+actor generations, turn, operation and single delivery. The cutoff starts
+before spawn. Scheduling, termination and reaping can add latency.
+
+Only this test owns a child process. Library calls still run in-process.
+Forced exit skips Rust cleanup and cannot undo external effects. This
+fixture has no descendants or parent-side leases. It establishes no CPU
+or memory bound, sandbox guarantee or production restart policy.
