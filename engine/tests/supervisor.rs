@@ -2,6 +2,7 @@
 use std::{
     io::{Read, Write},
     process::{Child, Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -10,6 +11,7 @@ use yuzuriha_engine::{Lookup, Trust, execute, execute_until};
 
 // Worker generation, actor generation, turn, operation, candidate value.
 type Frame = [u8; 5];
+const FAILED: Frame = [0, 1, 1, 1, 98];
 const OLD: Frame = [1, 1, 1, 1, 99];
 const NEW: Frame = [2, 1, 1, 1, 42];
 
@@ -68,7 +70,7 @@ impl Turn {
         Some(frame[4])
     }
 
-    fn run(&mut self, role: &str) -> (Frame, bool) {
+    fn run(&mut self, role: &str, entered: Option<mpsc::Sender<()>>) -> (Option<Frame>, bool) {
         let mut worker = Worker(
             Command::new(std::env::current_exe().unwrap())
                 .arg(role)
@@ -79,6 +81,17 @@ impl Turn {
                 .unwrap(),
         );
         let child = &mut worker.0;
+        // The deadline loop must keep running even if no frame arrives.
+        let mut pipe = child.stdout.take().unwrap();
+        let reader = thread::spawn(move || {
+            let mut frame = [0; 5];
+            pipe.read_exact(&mut frame).ok()?;
+            if let Some(tx) = entered {
+                assert_eq!(frame, OLD);
+                tx.send(()).unwrap();
+            }
+            (pipe.read(&mut [0]).ok()? == 0).then_some(frame)
+        });
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
@@ -92,44 +105,134 @@ impl Turn {
             }
             thread::sleep(Duration::from_millis(10));
         };
-        // Both fixtures write at most five bytes and never spawn descendants.
-        let mut bytes = vec![];
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .take(6)
-            .read_to_end(&mut bytes)
-            .unwrap();
-        (bytes.try_into().unwrap(), status.success())
+        let frame = reader.join().unwrap();
+        if frame.is_none() || !status.success() || Instant::now() >= self.deadline {
+            self.key = None;
+        }
+        (frame, status.success())
     }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
 }
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("blocked") => return block_in_native_code(),
-        Some("healthy") => {
+        Some("truncated") => {
+            std::io::stdout().write_all(&FAILED[..3]).unwrap();
+            std::io::stdout().flush().unwrap();
+            std::process::exit(17);
+        }
+        Some("failed") => {
+            emit(FAILED);
+            std::process::exit(17);
+        }
+        Some(role @ ("healthy" | "peer")) => {
             let value =
                 execute(Trust::Reviewed, include_str!("../examples/double.ts"), "21").unwrap();
-            return emit([2, 1, 1, 1, value.parse().unwrap()]);
+            let generation = if role == "peer" { 3 } else { 2 };
+            return emit([generation, 1, 1, 1, value.parse().unwrap()]);
         }
         _ => {}
     }
+    let tenant = Tenant {
+        base: 1,
+        max: 1,
+        queue: 1,
+        weight: 1,
+        routes: vec![1],
+    };
+    let pool = AdaptivePool::new(2, vec![2], vec![tenant; 2]).unwrap();
+    let empty = pool.snapshot();
+    let rt = runtime();
+    // The process watchdog must reap before the parent reservation expires.
+    let budget = tokio::time::Instant::now() + Duration::from_secs(30);
+    for (role, expected) in [("truncated", None), ("failed", Some(FAILED))] {
+        let mut failed = Turn {
+            key: Some([0, 1, 1, 1]),
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        let crash = pool
+            .try_start(0, 0, budget, || async {
+                Ok::<_, ()>(failed.run(role, None))
+            })
+            .unwrap();
+        let (candidate, ok) = rt.block_on(crash).unwrap();
+        assert_eq!(candidate, expected);
+        assert!(!ok);
+        assert_eq!(failed.key, None);
+        assert_eq!(
+            failed.accept(FAILED, true),
+            None,
+            "failed worker still owns its turn"
+        );
+        assert_eq!(pool.snapshot(), empty);
+    }
+
+    let (tx, rx) = mpsc::channel();
     let mut turn = Turn {
         key: Some([1, 1, 1, 1]),
-        deadline: Instant::now() + Duration::from_secs(4),
+        deadline: Instant::now() + Duration::from_secs(5),
     };
-    let (late, success) = turn.run("blocked");
+    let cutoff = turn.deadline;
+    let blocked = pool
+        .try_start(0, 0, budget, move || async move {
+            let result = turn.run("blocked", Some(tx));
+            Ok::<_, ()>((turn, result))
+        })
+        .unwrap();
+    let (mut turn, (late, success), replacement) = thread::scope(|scope| {
+        let worker = scope.spawn(|| runtime().block_on(blocked).unwrap());
+        rx.recv_timeout(cutoff.saturating_duration_since(Instant::now()))
+            .unwrap();
+
+        // Tenant zero is at its cap. Its next job must wait while a separate
+        // tenant can still finish a real actor under the same upstream cap.
+        let replacement = pool
+            .try_start(0, 0, budget, || async {
+                let mut next = Turn {
+                    key: Some([2, 1, 1, 1]),
+                    deadline: Instant::now() + Duration::from_secs(10),
+                };
+                let result = next.run("healthy", None);
+                Ok::<_, ()>((next, result))
+            })
+            .unwrap();
+        let peer = pool
+            .try_start(1, 0, budget, || async {
+                let mut peer = Turn {
+                    key: Some([3, 1, 1, 1]),
+                    deadline: cutoff,
+                };
+                let (frame, ok) = peer.run("peer", None);
+                Ok::<_, ()>(peer.accept(frame.unwrap(), ok))
+            })
+            .unwrap();
+        assert_eq!(pool.snapshot().by_tenant, [1, 1]);
+        assert_eq!(rt.block_on(peer).unwrap(), Some(42));
+        assert!(Instant::now() < cutoff);
+        assert_eq!(pool.snapshot().queued, [1, 0]);
+        let (turn, result) = worker.join().unwrap();
+        (turn, result, replacement)
+    });
+    let late = late.unwrap();
     assert_eq!(late, OLD);
     assert!(!success);
     assert_eq!(turn.key, None);
     assert_eq!(turn.accept(late, success), None);
+    assert_eq!(pool.snapshot().queued, [0, 0]);
+    assert_eq!(pool.snapshot().by_tenant, [1, 0]);
 
     // Fresh work after reap, never replay the interrupted operation.
-    turn.key = Some([2, 1, 1, 1]);
-    turn.deadline = Instant::now() + Duration::from_secs(10);
-    let (fresh, success) = turn.run("healthy");
+    let (mut turn, (fresh, success)) = rt.block_on(replacement).unwrap();
+    assert_eq!(pool.snapshot(), empty);
     assert!(success);
+    let fresh = fresh.unwrap();
     assert_eq!(fresh, NEW);
     assert_eq!(turn.accept(late, success), None);
     for index in 1..4 {

@@ -107,7 +107,13 @@ different task. It rejects the old buffered result and checks worker and
 actor generations, turn, operation and single delivery. The cutoff starts
 before spawn. Scheduling, termination and reaping can add latency.
 
-Only this test owns a child process. Library calls still run in-process.
+A parent pool shares two slots across two tenants with one slot each.
+After the blocked lookup signals entry, the other tenant must return 42
+while the first tenant's next job stays queued. Reaping the child frees
+the slot for that job. The test also covers failed exits with partial and
+complete replies and checks the parent pool returns to its initial state.
+
+Process supervision is test-only. Library calls still run in-process.
 Forced exit skips Rust cleanup and cannot undo external effects. This
-fixture has no descendants or parent-side leases. It establishes no CPU
+fixture has no descendants. It establishes no CPU
 or memory bound, sandbox guarantee or production restart policy.
