@@ -14,6 +14,7 @@ test:
 	cargo test --locked --all-targets
 	cargo test --locked --doc
 	cargo test --locked --manifest-path bench/Cargo.toml --bin yuzuriha-loopback -- --skip local_accounting
+	cargo test --locked --manifest-path bench/Cargo.toml --bin handoff
 
 doc:
 	RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps

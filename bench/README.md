@@ -81,3 +81,27 @@ Successful latency starts at the scheduled instant. Completion buckets use
 finish time, so they may include warmup requests and exclude late finishes.
 Fixture receives use counter deltas across the whole run, including warmup.
 The fixed order and shared hardware make this a local comparison only.
+
+## Tenant handoff and recovery
+
+Run `cargo run --release --locked --manifest-path bench/Cargo.toml --bin handoff`.
+Use the same process RSS measurement as above on the built handoff binary.
+The short test uses 48 ticks per phase. The longer run uses 400. Trace v1 is
+deterministic with no random seed. Each tick advances virtual Tokio time by
+1 ms. This controlled service model uses two milliseconds to simulate headers
+and six for the body. It measures policy behavior separately from real sockets.
+
+Both policies use eight slots, two equal tenants and route caps of four and
+eight. The queue bound is zero or eight per tenant. A submits twice per tick,
+then B returns and both submit once per tick, B first. Route zero stalls first
+at headers and then at the body while route one stays healthy. A cancellation
+burst clears outstanding calls before normal service resumes. Recovery reduces
+demand to one arrival per tenant every four ticks. Deadlines are 32 ticks.
+
+Outcomes follow the arrival phase. Occupancy peaks are sampled after offers
+and completions. Latency is scheduled arrival to healthy success. Dispatch
+includes any delay until the first operation poll. Missing samples print None.
+The switch reports time to B's base, completions from a full pool, and the
+subset with B already waiting on the feasible route. That subset is inapplicable
+without a queue. Timing and drain values are virtual. The test requires a
+successful return, exact accounting and complete recovery of reservations.
