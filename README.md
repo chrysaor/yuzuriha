@@ -42,7 +42,28 @@ signals, so you can reproduce the handoff without a network.
 Create one pool and clone it across workers. Each new pool has an independent
 budget. Use `Pool::try_new` and `try_lane` for limits read from configuration.
 
-## Try it in a service
+## Start with a fixed limit
+
+Use a lane when a dependency has a fixed concurrency budget. Keep the lane
+across calls. The [error example](https://github.com/chrysaor/yuzuriha/blob/main/examples/errors.rs)
+shows how to handle an immediate rejection separately from a transport error.
+
+```rust
+use tokio::time::{Duration, Instant};
+use yuzuriha::Pool;
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pool = Pool::try_new(64)?;
+    let lane = pool.try_lane(12)?;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let job = lane.try_start(deadline, || async { Ok::<_, std::io::Error>(42) })?;
+    assert_eq!(job.await?, 42);
+    Ok(())
+}
+```
+
+## Share a pool across tenants
 
 With a sibling checkout named `yuzuriha`, add these dependencies.
 
@@ -80,8 +101,10 @@ Every grant must fit the pool, tenant, upstream and tenant/upstream limits.
 Tenants below base get priority. Weights divide surplus capacity. A blocked
 route can be skipped so another route makes progress.
 
-See [handling errors](https://github.com/chrysaor/yuzuriha/blob/main/examples/errors.rs)
-for startup failures, overload and typed transport errors.
+Run [the cancellation example](https://github.com/chrysaor/yuzuriha/blob/main/examples/cancel.rs)
+with `cargo run --example cancel` to see a waiting peer take over after a
+stalled read. See [sizing a process](https://github.com/chrysaor/yuzuriha/blob/main/docs/design.md#sizing-a-single-process)
+for a worked memory and deadline budget.
 
 ## Operating contract
 

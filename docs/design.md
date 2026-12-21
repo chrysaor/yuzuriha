@@ -67,11 +67,31 @@ tenant busy, and inject a stalled shared route. Record per-tenant completions,
 queue p99, rejections, expired waits and time to regain base. Fixed-pool
 results do not establish performance of this new scheduler.
 
+## Sizing a single process
+
+Suppose two tenants share 64 calls. Give each a base of 24, a maximum of
+64 and equal weights. The remaining 16 slots are surplus. If both can use
+every route and stay backlogged they can converge to 32 each. An upstream
+cap of 12 with a per-tenant cap of 8 still allows at most eight for one
+tenant on that route, even if it has no other work. Base zero can starve.
+A returning tenant waits for releases. A slow tenant can complete fewer
+requests despite equal occupancy.
+
+With 32 queued calls per tenant and at most 16 KiB of captured input per
+call, queued payloads alone can occupy 1 MiB. Account separately for task
+state, active bodies, result buffers and transport memory. With a 500 ms
+deadline and 180 ms spent waiting, at most 320 ms remain for dispatch and
+body consumption. Do not restart the budget after promotion.
+
 ---
 
-# Outbound calls for a Rust host running TypeScript actors
+## Historical proposal for a TypeScript actor host
 
-## First release boundary
+The following notes describe the original host design. The Rust library
+does not provide a JavaScript runtime or bridge. The original experiments
+are separate from the [current measurements](../bench/README.md).
+
+### Original release boundary
 
 Ship a small Tokio admission library with a host-owned registry of dependencies.
 Use one shared pool per process, one long-lived lane per dependency or configured
