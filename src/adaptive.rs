@@ -173,6 +173,13 @@ impl AdaptivePool {
     /// Enqueue synchronously. Drive the returned future right away, or drop it.
     /// Waiting consumes bounded queue capacity, never an execution slot. The
     /// returned future owns its ticket until the operation and body are done.
+    ///
+    /// Direct grants and promoted waiters own slots even before the next poll.
+    /// Expired waiters are skipped but still count toward the queue limit until
+    /// polled to completion or dropped. Use a time-enabled Tokio runtime.
+    /// Admission at or after the deadline fails synchronously. Once admitted,
+    /// the operation is skipped if the deadline has elapsed before dispatch.
+    /// A result observed at or after the deadline becomes [`Failure::Deadline`].
     pub fn try_start<F, Fut, T, E>(
         &self,
         tenant: usize,

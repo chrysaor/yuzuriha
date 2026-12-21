@@ -80,3 +80,32 @@ async fn upstream_errors_are_distinct_from_deadlines() {
     assert_eq!(job.await, Err(Failure::Upstream(503)));
     assert_eq!(lane.available(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn exact_deadline_prevents_start_and_discards_late_success() {
+    let pool = Pool::new(1);
+    let lane = pool.lane(1);
+    let calls = std::cell::Cell::new(0);
+    let budget = Duration::from_millis(250);
+    let job = lane
+        .try_start(deadline(), || {
+            calls.set(calls.get() + 1);
+            ok()
+        })
+        .unwrap();
+    advance(budget).await;
+    assert_eq!(job.await, Err(Failure::Deadline));
+    assert_eq!(calls.get(), 0);
+    let at = deadline();
+    let job = lane
+        .try_start(at, || async {
+            calls.set(calls.get() + 1);
+            tokio::time::sleep_until(at).await;
+            Ok::<_, ()>(42)
+        })
+        .unwrap();
+    assert_eq!(job.await, Err(Failure::Deadline));
+    assert_eq!(Instant::now(), at);
+    assert_eq!(calls.get(), 1);
+    assert_eq!((pool.available(), lane.available()), (1, 1));
+}

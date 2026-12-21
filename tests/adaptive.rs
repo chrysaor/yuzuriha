@@ -168,3 +168,78 @@ async fn concurrent_cancellation_and_completion_do_not_leak() {
     assert_eq!(p.snapshot().active, 0);
     assert_eq!(p.snapshot().queued, vec![0, 0]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn expired_waiter_is_skipped_but_retains_queue_charge_until_drop() {
+    let p = pair(1);
+    let empty = p.snapshot();
+    let first = p.try_start(0, 0, end(), ok).unwrap();
+    let expired = p
+        .try_start(1, 0, end(), || -> std::future::Ready<Result<(), ()>> {
+            panic!("expired waiter invoked")
+        })
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(5)).await;
+    assert!(matches!(
+        p.try_start(1, 0, end(), ok),
+        Err(AdmissionError::QueueFull)
+    ));
+    let next = p.try_start(0, 0, end(), ok).unwrap();
+    drop(first);
+    let s = p.snapshot();
+    assert_eq!(s.queued, [0, 1]);
+    assert_eq!(s.by_tenant, [1, 0]);
+    drop(expired);
+    assert_eq!(p.snapshot().queued, [0, 0]);
+    let reuse = p.try_start(1, 0, end(), ok).unwrap();
+    next.await.unwrap();
+    reuse.await.unwrap();
+    assert_eq!(p.snapshot(), empty);
+}
+
+#[tokio::test(start_paused = true)]
+async fn exact_deadline_skips_unpolled_direct_and_promoted_calls() {
+    for queued in [false, true] {
+        let p = pair(1);
+        let empty = p.snapshot();
+        let first = queued.then(|| p.try_start(0, 0, end(), ok).unwrap());
+        let calls = std::cell::Cell::new(0);
+        let job = p
+            .try_start(1, 0, end(), || {
+                calls.set(calls.get() + 1);
+                ok()
+            })
+            .unwrap();
+        drop(first);
+        assert_eq!(p.snapshot().by_tenant, [0, 1]);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(job.await, Err(Failure::Deadline));
+        assert_eq!(calls.get(), 0);
+        assert_eq!(p.snapshot(), empty);
+        let reuse = p
+            .try_start(1, 0, end(), || ready(Err::<(), _>(503)))
+            .unwrap();
+        assert_eq!(reuse.await, Err(Failure::Upstream(503)));
+        assert_eq!(p.snapshot(), empty);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn queue_and_execution_share_one_deadline() {
+    let p = pair(1);
+    let empty = p.snapshot();
+    let first = p.try_start(0, 0, end(), ok).unwrap();
+    let at = end();
+    let job = p
+        .try_start(1, 0, at, || async {
+            assert_eq!(at - Instant::now(), Duration::from_secs(1));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    drop(first);
+    assert_eq!(job.await, Err(Failure::Deadline));
+    assert_eq!(Instant::now(), at);
+    assert_eq!(p.snapshot(), empty);
+}

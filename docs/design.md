@@ -30,6 +30,27 @@ or a user operation. Waiting and execution consume one absolute time budget.
 The host must drive futures or drop them. For cancellation of spawned work,
 abort and join the task. Detached tasks can otherwise retain their reservations.
 
+## Ownership and deadlines
+
+| State | Capacity held until completion or drop |
+| --- | --- |
+| Synchronous rejection | None. A failed global acquisition returns the lane permit. |
+| Fixed grant | Both permits, even before the first poll. |
+| Adaptive waiter | One queue entry. Expiry prevents promotion but does not remove the entry by itself. |
+| Adaptive direct or promoted grant | All four occupancy counts, even before the receiver observes promotion. |
+
+The caller must poll or drop every admitted future. An unpolled expired waiter can
+still cause `QueueFull`. There is no background timer that reclaims its entry.
+The scheduler skips it when choosing eligible work. Dropping a grant can
+immediately promote another waiter.
+
+At the deadline, a new submission is rejected. An admitted operation that has
+not started is skipped. A result observed at or after the deadline becomes
+`Failure::Deadline`, even for a ready result. Earlier operation errors become
+`Failure::Upstream`. Cancellation is cooperative and cannot undo a remote write.
+See the paused-clock tests for [fixed lanes](../tests/gate.rs) and
+[adaptive tickets](../tests/adaptive.rs).
+
 ## Open performance questions
 
 The reference implementation scans tenant queues on contended releases and
