@@ -1,0 +1,28 @@
+trace=v1 span_ms=400 base=4 max=8 weight=1 queue=0 routes=[4,8] global=8
+regain_ms_and_full_releases= Some((3, 4)) eligible_queued_releases=None drain_ms=4
+phase=borrow tenant=0 offered=800 ok=400 expired=0 cancelled=0 rejected=400 peak_active=8 peak_borrowed=4 peak_queue=0 dispatch_p99_ms=Some(0) healthy_p50_p95_p99_ms=[Some(8), Some(8), Some(8)]
+phase=borrow tenant=1 offered=0 ok=0 expired=0 cancelled=0 rejected=0 peak_active=0 peak_borrowed=0 peak_queue=0 dispatch_p99_ms=None healthy_p50_p95_p99_ms=[None, None, None]
+phase=return tenant=0 offered=400 ok=200 expired=0 cancelled=0 rejected=200 peak_active=7 peak_borrowed=3 peak_queue=0 dispatch_p99_ms=Some(0) healthy_p50_p95_p99_ms=[Some(8), Some(8), Some(8)]
+phase=return tenant=1 offered=400 ok=200 expired=0 cancelled=0 rejected=200 peak_active=4 peak_borrowed=0 peak_queue=0 dispatch_p99_ms=Some(0) healthy_p50_p95_p99_ms=[Some(8), Some(8), Some(8)]
+phase=headers tenant=0 offered=400 ok=100 expired=26 cancelled=0 rejected=274 peak_active=4 peak_borrowed=0 peak_queue=0 dispatch_p99_ms=Some(0) healthy_p50_p95_p99_ms=[Some(8), Some(8), Some(8)]
+phase=headers tenant=1 offered=400 ok=100 expired=26 cancelled=0 rejected=274 peak_active=4 peak_borrowed=0 peak_queue=0 dispatch_p99_ms=Some(0) healthy_p50_p95_p99_ms=[Some(8), Some(8), Some(8)]
+phase=body tenant=0 offered=400 ok=98 expired=22 cancelled=4 rejected=276 peak_active=4 peak_borrowed=0 peak_queue=0 dispatch_p99_ms=Some(0) healthy_p50_p95_p99_ms=[Some(8), Some(8), Some(8)]
+phase=body tenant=1 offered=400 ok=98 expired=22 cancelled=4 rejected=276 peak_active=4 peak_borrowed=0 peak_queue=0 dispatch_p99_ms=Some(0) healthy_p50_p95_p99_ms=[Some(8), Some(8), Some(8)]
+phase=cancel tenant=0 offered=400 ok=200 expired=0 cancelled=0 rejected=200 peak_active=4 peak_borrowed=0 peak_queue=0 dispatch_p99_ms=Some(0) healthy_p50_p95_p99_ms=[Some(8), Some(8), Some(8)]
+phase=cancel tenant=1 offered=400 ok=200 expired=0 cancelled=0 rejected=200 peak_active=4 peak_borrowed=0 peak_queue=0 dispatch_p99_ms=Some(0) healthy_p50_p95_p99_ms=[Some(8), Some(8), Some(8)]
+phase=recovery tenant=0 offered=100 ok=100 expired=0 cancelled=0 rejected=0 peak_active=4 peak_borrowed=0 peak_queue=0 dispatch_p99_ms=Some(0) healthy_p50_p95_p99_ms=[Some(8), Some(8), Some(8)]
+phase=recovery tenant=1 offered=100 ok=100 expired=0 cancelled=0 rejected=0 peak_active=4 peak_borrowed=0 peak_queue=0 dispatch_p99_ms=Some(0) healthy_p50_p95_p99_ms=[Some(8), Some(8), Some(8)]
+trace=v1 span_ms=400 base=4 max=8 weight=1 queue=8 routes=[4,8] global=8
+regain_ms_and_full_releases= Some((8, 9)) eligible_queued_releases=Some(4) drain_ms=4
+phase=borrow tenant=0 offered=800 ok=408 expired=0 cancelled=0 rejected=392 peak_active=8 peak_borrowed=4 peak_queue=8 dispatch_p99_ms=Some(9) healthy_p50_p95_p99_ms=[Some(16), Some(16), Some(17)]
+phase=borrow tenant=1 offered=0 ok=0 expired=0 cancelled=0 rejected=0 peak_active=0 peak_borrowed=0 peak_queue=0 dispatch_p99_ms=None healthy_p50_p95_p99_ms=[None, None, None]
+phase=return tenant=0 offered=400 ok=201 expired=0 cancelled=0 rejected=199 peak_active=8 peak_borrowed=4 peak_queue=8 dispatch_p99_ms=Some(16) healthy_p50_p95_p99_ms=[Some(24), Some(24), Some(24)]
+phase=return tenant=1 offered=400 ok=207 expired=0 cancelled=0 rejected=193 peak_active=4 peak_borrowed=0 peak_queue=8 dispatch_p99_ms=Some(16) healthy_p50_p95_p99_ms=[Some(24), Some(24), Some(24)]
+phase=headers tenant=0 offered=400 ok=100 expired=76 cancelled=0 rejected=224 peak_active=4 peak_borrowed=0 peak_queue=8 dispatch_p99_ms=Some(24) healthy_p50_p95_p99_ms=[Some(24), Some(24), Some(24)]
+phase=headers tenant=1 offered=400 ok=100 expired=76 cancelled=0 rejected=224 peak_active=4 peak_borrowed=0 peak_queue=8 dispatch_p99_ms=Some(24) healthy_p50_p95_p99_ms=[Some(24), Some(24), Some(24)]
+phase=body tenant=0 offered=400 ok=94 expired=68 cancelled=12 rejected=226 peak_active=4 peak_borrowed=0 peak_queue=8 dispatch_p99_ms=Some(24) healthy_p50_p95_p99_ms=[Some(24), Some(24), Some(24)]
+phase=body tenant=1 offered=400 ok=94 expired=68 cancelled=12 rejected=226 peak_active=4 peak_borrowed=0 peak_queue=8 dispatch_p99_ms=Some(24) healthy_p50_p95_p99_ms=[Some(24), Some(24), Some(24)]
+phase=cancel tenant=0 offered=400 ok=208 expired=0 cancelled=0 rejected=192 peak_active=4 peak_borrowed=0 peak_queue=8 dispatch_p99_ms=Some(16) healthy_p50_p95_p99_ms=[Some(24), Some(24), Some(24)]
+phase=cancel tenant=1 offered=400 ok=208 expired=0 cancelled=0 rejected=192 peak_active=4 peak_borrowed=0 peak_queue=8 dispatch_p99_ms=Some(16) healthy_p50_p95_p99_ms=[Some(24), Some(24), Some(24)]
+phase=recovery tenant=0 offered=100 ok=100 expired=0 cancelled=0 rejected=0 peak_active=4 peak_borrowed=0 peak_queue=8 dispatch_p99_ms=Some(13) healthy_p50_p95_p99_ms=[Some(8), Some(13), Some(21)]
+phase=recovery tenant=1 offered=100 ok=100 expired=0 cancelled=0 rejected=0 peak_active=4 peak_borrowed=0 peak_queue=8 dispatch_p99_ms=Some(13) healthy_p50_p95_p99_ms=[Some(8), Some(13), Some(21)]

@@ -105,3 +105,5 @@ The switch reports time to B's base, completions from a full pool, and the
 subset with B already waiting on the feasible route. That subset is inapplicable
 without a queue. Timing and drain values are virtual. The test requires a
 successful return, exact accounting and complete recovery of reservations.
+
+See the [first local baseline and qualification criteria](results/e50f325/README.md).
