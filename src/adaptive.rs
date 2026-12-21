@@ -373,3 +373,128 @@ impl Drop for Ticket {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::{pending, ready};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Wake, Waker};
+    use std::time::Duration;
+
+    fn pool() -> AdaptivePool {
+        AdaptivePool::new(
+            1,
+            vec![1],
+            vec![Tenant {
+                base: 1,
+                max: 1,
+                queue: 2,
+                weight: 1,
+                routes: vec![1],
+            }],
+        )
+        .unwrap()
+    }
+
+    fn drained(p: &AdaptivePool) {
+        assert_eq!(p.snapshot(), pool().snapshot());
+        let state = p.0.lock().unwrap();
+        assert_eq!(state.waiting, 0);
+        assert!(state.promoted.is_empty());
+    }
+
+    struct Probe(AdaptivePool, AtomicUsize);
+    impl Wake for Probe {
+        fn wake(self: Arc<Self>) {
+            assert!(
+                self.0.0.try_lock().is_ok(),
+                "scheduler lock held during wake"
+            );
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Cancel {
+        Queued,
+        Reserved,
+        Notified,
+        Running,
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_hands_off_exactly_once() {
+        use Cancel::*;
+        for phase in [Queued, Reserved, Notified, Running] {
+            let p = pool();
+            let at = Instant::now() + Duration::from_secs(1);
+            let first = p.try_start(0, 0, at, pending::<Result<(), ()>>).unwrap();
+            let started = std::cell::Cell::new(false);
+            let mut target = Box::pin(
+                p.try_start(0, 0, at, || {
+                    assert_eq!(p.snapshot().active, 1);
+                    started.set(true);
+                    pending::<Result<(), ()>>()
+                })
+                .unwrap(),
+            );
+            let successor = p.try_start(0, 0, at, || ready(Ok::<_, ()>(42))).unwrap();
+            let probe = Arc::new(Probe(p.clone(), AtomicUsize::new(0)));
+            let waker = Waker::from(probe.clone());
+            let mut cx = Context::from_waker(&waker);
+            assert!(target.as_mut().poll(&mut cx).is_pending());
+            match phase {
+                Queued => {
+                    drop(target);
+                    assert_eq!(p.snapshot().queued, [1]);
+                    drop(first);
+                }
+                Reserved => {
+                    // Intercept only the delivery. The real release path still
+                    // reserves the target and publishes its ticket ID.
+                    let (tx, rx) = oneshot::channel();
+                    let delayed = {
+                        let mut s = p.0.lock().unwrap();
+                        std::mem::replace(&mut s.tenants[0].queue[0].wake, tx)
+                    };
+                    drop(first);
+                    rx.await.unwrap();
+                    assert_eq!(p.snapshot().queued, [1]);
+                    drop(target);
+                    assert!(delayed.send(()).is_err());
+                }
+                Notified | Running => {
+                    drop(first);
+                    assert_eq!(probe.1.load(Ordering::Relaxed), 1);
+                    if matches!(phase, Running) {
+                        assert!(target.as_mut().poll(&mut cx).is_pending());
+                    }
+                    drop(target);
+                }
+            }
+            assert_eq!(started.get(), matches!(phase, Running));
+            assert_eq!(p.snapshot().active, 1);
+            assert_eq!(p.snapshot().queued, [0]);
+            assert_eq!(p.0.lock().unwrap().promoted.len(), 1);
+            assert_eq!(successor.await, Ok(42));
+            drained(&p);
+        }
+    }
+
+    #[cfg(panic = "unwind")]
+    #[tokio::test(start_paused = true)]
+    async fn unwinding_operation_releases_its_grant() {
+        let p = pool();
+        let at = Instant::now() + Duration::from_secs(1);
+        let job = p
+            .try_start(0, 0, at, || -> std::future::Ready<Result<(), ()>> {
+                panic!("operation failed")
+            })
+            .unwrap();
+        let next = p.try_start(0, 0, at, || ready(Ok::<_, ()>(()))).unwrap();
+        assert!(tokio::spawn(job).await.unwrap_err().is_panic());
+        next.await.unwrap();
+        drained(&p);
+    }
+}

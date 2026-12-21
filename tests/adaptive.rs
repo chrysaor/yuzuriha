@@ -122,8 +122,18 @@ async fn slow_route_does_not_block_ready_work() {
 async fn stalled_call_and_aborted_waiter() {
     let p = pair(1);
     let active = p.try_start(0, 0, end(), pending::<Result<(), ()>>).unwrap();
-    let waiting = tokio::spawn(p.try_start(1, 0, end(), ok).unwrap());
-    tokio::task::yield_now().await;
+    let mut job = Box::pin(p.try_start(1, 0, end(), ok).unwrap());
+    let (polled, observed) = tokio::sync::oneshot::channel();
+    let waiting = tokio::spawn(async move {
+        std::future::poll_fn(|cx| {
+            assert!(job.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        polled.send(()).unwrap();
+        job.await
+    });
+    observed.await.unwrap();
     waiting.abort();
     assert!(waiting.await.unwrap_err().is_cancelled());
     assert_eq!(p.snapshot().queued, vec![0, 0]);
