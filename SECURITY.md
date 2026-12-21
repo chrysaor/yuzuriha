@@ -26,7 +26,9 @@ RustSec when applicable.
 
 The library controls concurrent calls inside a process. Hosts authenticate
 tenants and enforce byte budgets. The current crate embeds no JavaScript
-engine. See [security boundaries](docs/security.md) for the full model.
+engine. The separate [engine experiment](engine/README.md) accepts reviewed
+local fixtures only and has a dedicated `make engine-security` check with
+a time-limited maintenance advisory exception. See [security boundaries](docs/security.md) for the full model.
 
 ## Release checks
 

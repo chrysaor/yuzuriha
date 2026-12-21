@@ -1,0 +1,31 @@
+[graph]
+all-features = true
+
+[advisories]
+unmaintained = "all"
+yanked = "deny"
+# Only the isolated, unpublished engine experiment. See engine/README.md.
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "Engine maintainer review expires 2027-01-31. Locked v8 158.1.0 uses paste 1.0.15 at build time. No maintained upstream version available. No engine distribution." },
+]
+
+[licenses]
+allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0"]
+confidence-threshold = 0.8
+exceptions = [
+    { name = "hmac-sha1-compact", version = "=1.1.10", allow = ["ISC"] },
+    { name = "cooked-waker", version = "=5.0.0", allow = ["MPL-2.0"] },
+    { name = "foldhash", version = "=0.2.0", allow = ["Zlib"] },
+    { name = "libloading", version = "=0.8.9", allow = ["ISC"] },
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

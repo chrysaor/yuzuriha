@@ -1,0 +1,56 @@
+# Reviewed actor experiment
+
+Run `make engine-check` from the repository root. This compiles a separate
+Rust package with a native V8 dependency. The [example](examples/run.rs)
+passes the reviewed [TypeScript module](examples/double.ts) and JSON
+`21` to Rust and checks that its async default export returns JSON `42`.
+No Node.js process is involved in this path.
+
+Use the repository toolchain. The locked graph selects deno_core 0.414.0,
+deno_v8 0.6.0 and rusty_v8 158.1.0. The native build downloads a platform
+archive. On macOS arm64 the local check used the default release archive,
+SHA-256 `f122dc10a7007ed2f7473c3f99abef18d728f78b12bbc110ebf3254bd5d21985`
+(compressed). This observation does not authenticate other builds.
+
+## Execution contract
+
+Only a trusted host can select `Trust::Reviewed` for reviewed, terminating
+fixtures. The default denies execution before parsing input or compiling
+source. Keep the owner thread alive and use the same thread for all calls
+in a standalone process. The first accepted call initializes the V8 platform.
+Do not mix the runner with another V8 embedder or call it on an async worker.
+
+Each call creates and joins one thread. A current-thread Tokio executor
+drives a fresh V8 runtime there. The runner loads the module from memory,
+reads its default export and passes JSON as a string argument to a constant
+wrapper. The actor receives `{ input }`. Promise rejection and an unresolved
+promise with no remaining event-loop work return a redacted execution error.
+
+Each input and serialized result may contain up to 64 KiB of UTF-8.
+JavaScript number precision and JSON.stringify rules apply. Invalid results
+include top-level undefined, cycles and BigInt. Output is checked after
+serialization. Untrusted code could allocate or loop indefinitely before
+returning. No watchdog or memory ceiling exists.
+
+## Restrictions and review
+
+There is no application module loader or tool registry. The runner disables
+the built-in print and panic ops. Other deno_core internals remain visible.
+Neither new isolates nor JSON boundaries establish hostile tenant isolation.
+The [upstream V8 sandbox option](https://github.com/denoland/rusty_v8#readme)
+requires a special build and is not enabled by this configuration.
+[Qualification](../docs/security.md) remains open. Do not expose this runner
+to uploads, production services or tenant endpoints.
+
+Run `make engine-security` separately from the core scans. The unpublished
+engine has one temporary advisory exception. The engine maintainer must
+review [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436.html)
+by 2027-01-31. The exact V8 binding depends on the unmaintained paste 1.0.15
+procedural macro during compilation. Keep the lockfile pinned, limit builds
+to reviewed sources and do not distribute this engine. Reassess on a version
+change and remove the exception as soon as upstream replaces the dependency.
+
+The [notices](notices/) cover additional license terms for this experiment.
+Unmodified cooked-waker 5.0.0 source is available from
+[crates.io](https://crates.io/crates/cooked-waker/5.0.0). Review license
+obligations and native artifact provenance before any distribution.

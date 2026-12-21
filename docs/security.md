@@ -54,8 +54,9 @@ See the [V8 embedding guide](https://v8.dev/docs/embed) and
 | Worker process | Address space and crash scope | Restrict inherited handles, OS identity, IPC, resource ceilings and restart behavior. |
 | OS sandbox per trust domain | Access to explicitly permitted OS resources | Review policy enforcement, kernel exposure, host-side capabilities and timing or shared-resource side channels. |
 
-No engine, version, platform, build flags or sandbox
-configuration have been qualified. No script execution mode is available.
+No engine configuration has been qualified for untrusted execution.
+The [separate engine experiment](../engine/README.md) accepts reviewed
+local fixtures only and denies untrusted mode before compilation.
 A trusted prototype may share a worker only among actors allowed to fail
 together. Never downgrade an untrusted request to a shared worker.
 

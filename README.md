@@ -122,8 +122,11 @@ retries, distributed quotas and JavaScript isolation belong to the host.
 
 The separate [TypeScript package](https://github.com/chrysaor/yuzuriha/tree/main/typescript)
 prepares a trusted async actor as JavaScript ESM. Run `make typescript-check`
-to verify the reviewed lookup fixture with Node.js. Script execution and
-isolation are outside the Tokio library.
+to verify the reviewed lookup fixture with Node.js. For a separate
+[Rust and V8 experiment](https://github.com/chrysaor/yuzuriha/tree/main/engine),
+run `make engine-check`. It executes a reviewed async fixture without Node.
+Untrusted scripts are unsupported. Neither compiler nor engine is linked
+into the Tokio admission library.
 
 ## Verify and contribute
 

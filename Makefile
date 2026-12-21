@@ -45,3 +45,16 @@ typescript-check:
 	cargo clippy --locked --manifest-path typescript/Cargo.toml --all-targets -- -D warnings
 	cargo test --locked --manifest-path typescript/Cargo.toml
 	node typescript/tests/fixture.mjs
+
+.PHONY: engine-check engine-security
+engine-check:
+	cargo fmt --manifest-path engine/Cargo.toml --check
+	cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets -- -D warnings
+	cargo test --locked --manifest-path engine/Cargo.toml
+	cargo run --locked --manifest-path engine/Cargo.toml --example run
+
+engine-security:
+	@test "$$(date -u +%Y%m%d)" -le 20270131 || { echo "Review RUSTSEC-2024-0436 before continuing"; exit 1; }
+	@cargo tree --manifest-path engine/Cargo.toml --locked -i paste --depth 1 --prefix none | grep -Fx 'v8 v158.1.0'
+	@cargo tree --manifest-path engine/Cargo.toml --locked -i paste --depth 0 --prefix none | grep -Fx 'paste v1.0.15 (proc-macro)'
+	cargo deny --locked --manifest-path engine/Cargo.toml --config engine/deny.toml check
