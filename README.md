@@ -1,71 +1,106 @@
-# Yuzuriha
+<p align="center">
+  <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/425011b5c9743f1cb89ec99ee985a70d8439b330/docs/assets/illustrations/yuzuriha-girl-256.jpg" width="128" height="128" alt="Yuzuriha carrying a glowing cube"><img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/425011b5c9743f1cb89ec99ee985a70d8439b330/docs/assets/illustrations/yuzuriha-squirrel-256.jpg" width="128" height="128" alt="Her squirrel companion carrying a matching cube">
+</p>
 
-Share outbound concurrency across tenants in a Tokio service. Let a busy tenant
-borrow idle capacity, then give returning tenants priority as calls finish.
+<h1 align="center">Yuzuriha</h1>
 
-**0.1.0 in development** · [CI](https://github.com/chrysaor/yuzuriha/actions/workflows/ci.yml) · [Design](https://github.com/chrysaor/yuzuriha/blob/main/docs/design.md)
+<p align="center"><strong>Share outbound concurrency across tenants in a Tokio service.</strong></p>
 
-## Pick a policy
+<p align="center">
+  <a href="https://github.com/chrysaor/yuzuriha/actions/workflows/ci.yml">CI</a> ·
+  <a href="https://github.com/chrysaor/yuzuriha/blob/main/docs/design.md">Design</a> ·
+  <a href="https://github.com/chrysaor/yuzuriha/blob/main/docs/security.md">Security</a> ·
+  <a href="https://github.com/chrysaor/yuzuriha/issues/1">Roadmap</a>
+</p>
 
-| Policy | When all eligible slots are busy |
-| --- | --- |
-| `Pool` with one `Lane` per dependency | Reject immediately at either limit. |
-| `AdaptivePool` | Queue up to each tenant's bound, then reject. Use zero to fail immediately. |
+One tenant is busy overnight. Another comes online in the morning.
+Yuzuriha lets the first borrow idle slots and gives the second priority
+as calls finish. Running calls keep their slots.
 
-Share one pool across workers. Clones share counts. Separate pools have independent budgets.
-Yuzuriha uses only Tokio's `sync` and `time` features and starts no background tasks.
+**0.1.0 in development** · Rust 1.85+ · Tokio `sync` and `time` · No background tasks
 
-## Try it
+## See capacity change hands
 
-From a checkout, run `cargo run --example shift`. With 2,048 slots, the example
-moves from 1,800/248 active calls through 1,024/1,024 to 248/1,800 as the first
-tenant finishes calls. It uses local signals and makes no network requests.
+Run `cargo run --example shift` from a checkout. Two tenants share 2,048
+slots with a base of 1,024 each. The example controls completion with local
+signals, so you can reproduce the handoff without a network.
 
-For an application, add `yuzuriha = { path = "../yuzuriha" }` to your dependencies
-and enable Tokio's runtime, macros and time features. Requires Rust 1.85 or later.
+| Event | A active | B active | B waiting |
+| --- | ---: | ---: | ---: |
+| A borrows idle slots | 1,800 | 248 | 0 |
+| B submits 1,552 more calls | 1,800 | 248 | 1,552 |
+| A finishes 776 calls | 1,024 | 1,024 | 776 |
+| A finishes another 776 with no backlog | 248 | 1,800 | 0 |
+
+## Choose a policy
+
+| | Use | When capacity runs out |
+| --- | --- | --- |
+| <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/b0869318b761f2cd1d19cfbe17a38b102962ad21/docs/assets/icons/128px/02-run.jpg" width="48" height="48" alt=""> | **Fixed** · `Pool` and one `Lane` per dependency | Reject immediately at either limit. |
+| <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/b0869318b761f2cd1d19cfbe17a38b102962ad21/docs/assets/icons/128px/04-adaptive-pooling.jpg" width="48" height="48" alt=""> | **Shared** · `AdaptivePool` | Wait up to the tenant's queue bound, then reject. Zero disables waiting. |
+
+Create one pool and clone it across workers. Each new pool has an independent
+budget. Use `Pool::try_new` and `try_lane` for limits read from configuration.
+
+## Try it in a service
+
+With a sibling checkout named `yuzuriha`, add these dependencies.
+
+```toml
+[dependencies]
+yuzuriha = { path = "../yuzuriha" }
+tokio = { version = "1.47", features = ["macros", "rt", "time"] }
+```
 
 ```rust
 use tokio::time::{Duration, Instant};
 use yuzuriha::{AdaptivePool, Tenant};
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tenant = Tenant {
         base: 4, max: 8, weight: 1, queue: 16, routes: vec![8, 2],
     };
-    let pool = AdaptivePool::new(8, vec![8, 3], vec![tenant.clone(), tenant]).unwrap();
+    let pool = AdaptivePool::new(8, vec![8, 3], vec![tenant.clone(), tenant])?;
     let deadline = Instant::now() + Duration::from_millis(500);
-    let call = pool.try_start(1, 0, deadline, || async {
-        // Send the request and consume its bounded body here.
-        Ok::<_, std::io::Error>(42)
-    }).unwrap();
 
-    assert_eq!(call.await.unwrap(), 42);
+    // Tenant 1 calls upstream 0. Admission happens before the first await.
+    let call = pool.try_start(1, 0, deadline, || async {
+        // Send the request and read its bounded body here.
+        Ok::<_, std::io::Error>(42)
+    })?;
+    assert_eq!(call.await?, 42);
     assert_eq!(pool.snapshot().active, 0);
+    Ok(())
 }
 ```
 
 The second upstream accepts three calls across the pool and two per tenant.
-Each grant must fit the pool, tenant, upstream and tenant/upstream limits.
-Below-base tenants get priority. Weights divide surplus capacity. A blocked
-route can be skipped so another route makes progress. Running calls keep their slots.
+Every grant must fit the pool, tenant, upstream and tenant/upstream limits.
+Tenants below base get priority. Weights divide surplus capacity. A blocked
+route can be skipped so another route makes progress.
+
+See [handling errors](https://github.com/chrysaor/yuzuriha/blob/main/examples/errors.rs)
+for startup failures, overload and typed transport errors.
 
 ## Operating contract
 
-- Choose tenant and upstream indices from trusted configuration. Bound payloads separately.
-- Handle admission errors synchronously. Poll the returned future immediately on a
-  time-enabled Tokio runtime or drop it. An idle future can hold a reservation.
-- One absolute deadline covers queueing and execution. Timeouts are cooperative.
-  Dropping the future releases capacity. For spawned work, abort and join the task.
-  A remote write may already have succeeded.
-- Limits count concurrent calls within one pool. Rate limits, retries, distributed
-  quotas and a JavaScript runtime are outside the library's scope.
+| | What the host must do |
+| --- | --- |
+| <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/b0869318b761f2cd1d19cfbe17a38b102962ad21/docs/assets/icons/128px/09-tenant-isolation.jpg" width="48" height="48" alt=""> | **Authenticate first.** Resolve indices from trusted policy. Bound payload bytes separately and restrict access to snapshots. |
+| <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/b0869318b761f2cd1d19cfbe17a38b102962ad21/docs/assets/icons/128px/05-queue.jpg" width="48" height="48" alt=""> | **Drive or drop each future.** An unpolled future can hold a slot or queue entry. Abort and join spawned work to cancel it. |
+| <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/b0869318b761f2cd1d19cfbe17a38b102962ad21/docs/assets/icons/128px/07-timeout.jpg" width="48" height="48" alt=""> | **Use one deadline.** Waiting and execution share a cooperative timeout. A remote write may already have succeeded. |
 
-## Development
+A base is a priority under contention. A saturated route can delay a tenant
+indefinitely. The core controls concurrent calls within one pool. Rate limits,
+retries, distributed quotas and JavaScript isolation belong to the host.
 
-Run `make verify` for formatting, Clippy, tests, docs, the handoff example and
-the separate HTTP benchmark build. `make loopback` runs a fixed-pool load test
-against local HTTP servers. It does not measure adaptive scheduling throughput.
+## Verify and contribute
+
+Run `make verify` for formatting, Clippy, tests, docs and scheduler checks.
+Run `make loopback` for a short local HTTP comparison. The
+[benchmark guide](https://github.com/chrysaor/yuzuriha/blob/main/bench/README.md)
+explains what each measurement covers.
 
 Built with OpenAI Codex. See [Contributing](https://github.com/chrysaor/yuzuriha/blob/main/CONTRIBUTING.md).
 Licensed under either [MIT](https://github.com/chrysaor/yuzuriha/blob/main/LICENSE-MIT)
