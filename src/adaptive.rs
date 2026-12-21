@@ -70,6 +70,10 @@ pub struct Snapshot {
 }
 
 /// Shared, non-preemptive scheduler with bounded per-tenant queues.
+///
+/// Authenticate callers before resolving tenant indices. A valid index carries
+/// no proof of identity. Bound payload bytes separately. A zero base can starve.
+/// See [security boundaries and tests](https://github.com/chrysaor/yuzuriha/blob/main/docs/security.md).
 #[derive(Clone)]
 pub struct AdaptivePool(Arc<Mutex<State>>);
 
