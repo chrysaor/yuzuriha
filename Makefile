@@ -52,6 +52,7 @@ engine-check:
 	cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets -- -D warnings
 	cargo test --locked --manifest-path engine/Cargo.toml
 	cargo run --locked --manifest-path engine/Cargo.toml --example run
+	cargo run --locked --manifest-path engine/Cargo.toml --example lookup
 
 engine-security:
 	@test "$$(date -u +%Y%m%d)" -le 20270131 || { echo "Review RUSTSEC-2024-0436 before continuing"; exit 1; }

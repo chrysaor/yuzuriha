@@ -34,7 +34,7 @@ returning. No watchdog or memory ceiling exists.
 
 ## Restrictions and review
 
-There is no application module loader or tool registry. The runner disables
+There is no application module loader or general tool registry. The runner disables
 the built-in print and panic ops. Other deno_core internals remain visible.
 Neither new isolates nor JSON boundaries establish hostile tenant isolation.
 The [upstream V8 sandbox option](https://github.com/denoland/rusty_v8#readme)
@@ -54,3 +54,26 @@ The [notices](notices/) cover additional license terms for this experiment.
 Unmodified cooked-waker 5.0.0 source is available from
 [crates.io](https://crates.io/crates/cooked-waker/5.0.0). Review license
 obligations and native artifact provenance before any distribution.
+
+## One asynchronous lookup
+
+Run `cargo run --locked --manifest-path engine/Cargo.toml --example lookup`.
+The [Rust host](examples/lookup.rs) grants one [reviewed actor](../typescript/examples/lookup.ts)
+access to a local asynchronous lookup. Its result is the integer 41. The
+actor adds one and returns 42. The example asserts the exact tenant and
+route during the call and the original snapshot after completion.
+
+The host owns the callback, authenticated tenant, upstream and absolute
+Tokio deadline. The ID is an ASCII identifier of 1–128 letters, digits,
+underscores or hyphens. Validate object-level access in the callback.
+An accepted identifier consumes the grant even if admission fails.
+The callback returns an i32 or a generic error. No endpoint, credentials
+or arbitrary error payload crosses the bridge.
+
+Reservation happens synchronously in Rust, including calls made directly
+to the native op. Polling is lazy. The operation future owns its ticket,
+so dropping the runtime cancels outstanding local work on return or failure.
+Do not spawn detached work. A remote write may already have happened.
+The lookup deadline cannot interrupt synchronous JavaScript or limit
+the whole actor turn. The host must use nonblocking, nonpanicking handlers
+and destructors. No asynchronous tool is granted by plain `execute`.

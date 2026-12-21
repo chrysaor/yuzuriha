@@ -3,7 +3,9 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod lookup;
 use deno_core::{Extension, JsRuntime, ModuleSpecifier, RuntimeOptions, v8};
+pub use lookup::Lookup;
 use std::{fmt, sync::OnceLock, thread};
 
 /// Maximum UTF-8 bytes in either the input or serialized output.
@@ -52,6 +54,26 @@ impl std::error::Error for Error {}
 /// This joins an OS thread and must not run on a Tokio worker. Synchronous JS
 /// can block forever. The caller owns trust, CPU and memory policy.
 pub fn execute(trust: Trust, source: &str, input: &str) -> Result<String, Error> {
+    execute_inner(trust, source, input, None)
+}
+
+/// Execute a reviewed fixture with one host-selected asynchronous lookup.
+/// This has the same owner-thread and trust requirements as [`execute`].
+pub fn execute_with_lookup(
+    trust: Trust,
+    source: &str,
+    input: &str,
+    lookup: Lookup,
+) -> Result<String, Error> {
+    execute_inner(trust, source, input, Some(lookup))
+}
+
+fn execute_inner(
+    trust: Trust,
+    source: &str,
+    input: &str,
+    lookup: Option<Lookup>,
+) -> Result<String, Error> {
     if trust != Trust::Reviewed {
         return Err(Error::UnsupportedTrust);
     }
@@ -78,7 +100,7 @@ pub fn execute(trust: Trust, source: &str, input: &str) -> Result<String, Error>
                     .enable_all()
                     .build()
                     .map_err(|_| Error::Worker)?;
-                runtime.block_on(run(module, input))
+                runtime.block_on(run(module, input, lookup))
             })
             .map_err(|_| Error::Worker)?
             .join()
@@ -90,11 +112,14 @@ pub fn execute(trust: Trust, source: &str, input: &str) -> Result<String, Error>
 // Capture JSON functions before calling the actor.
 const INVOKE: &str = r#"(async (entry, json) => {
     const {parse, stringify} = JSON;
-    const value = await entry({input: parse(json)});
+    const ctx = {input: parse(json)};
+    const lookup = Deno.core.ops.op_yuzuriha_lookup;
+    if (lookup) ctx.tools = Object.freeze({lookup: async id => lookup(id)});
+    const value = await entry(ctx);
     try { return stringify(value); } catch { return undefined; }
 })"#;
 
-async fn run(module: String, input: &str) -> Result<String, Error> {
+async fn run(module: String, input: &str, lookup: Option<Lookup>) -> Result<String, Error> {
     let filter = Extension {
         name: "yuzuriha_fixture",
         middleware_fn: Some(Box::new(|op| match op.name {
@@ -103,11 +128,18 @@ async fn run(module: String, input: &str) -> Result<String, Error> {
         })),
         ..Default::default()
     };
+    let mut extensions = vec![filter];
+    if lookup.is_some() {
+        extensions.push(lookup::lookup_bridge::init());
+    }
     let mut js = JsRuntime::try_new(RuntimeOptions {
-        extensions: vec![filter],
+        extensions,
         ..Default::default()
     })
     .map_err(|_| Error::Worker)?;
+    if let Some(lookup) = lookup {
+        js.op_state().borrow_mut().put(lookup);
+    }
     let url = ModuleSpecifier::parse("file:///actor.mjs").map_err(|_| Error::Module)?;
     let id = js
         .load_main_es_module_from_code(&url, module)

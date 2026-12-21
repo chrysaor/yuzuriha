@@ -124,7 +124,9 @@ The separate [TypeScript package](https://github.com/chrysaor/yuzuriha/tree/main
 prepares a trusted async actor as JavaScript ESM. Run `make typescript-check`
 to verify the reviewed lookup fixture with Node.js. For a separate
 [Rust and V8 experiment](https://github.com/chrysaor/yuzuriha/tree/main/engine),
-run `make engine-check`. It executes a reviewed async fixture without Node.
+run `make engine-check`. It runs a reviewed TypeScript actor that awaits
+[`ctx.tools.lookup(id)`](https://github.com/chrysaor/yuzuriha/blob/main/engine/examples/lookup.rs)
+under the Rust pool's admission limits, without Node.
 Untrusted scripts are unsupported. Neither compiler nor engine is linked
 into the Tokio admission library.
 

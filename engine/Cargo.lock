@@ -2378,12 +2378,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "yuzuriha"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "yuzuriha-engine"
 version = "0.0.0"
 dependencies = [
  "deno_core",
+ "deno_error",
  "serde_json",
  "tokio",
+ "yuzuriha",
  "yuzuriha-typescript",
 ]
 
