@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 echo "Untrusted execution disabled. No independent approval or verified OS sandbox."
-echo "Effective V8 sandbox and native build flags unverified. No CPU or RSS ceiling."
+echo "Effective V8 sandbox and native build flags unverified. No in-process CPU or RSS ceiling."
 date -u '+utc=%Y-%m-%dT%H:%M:%SZ'
 git rev-parse --verify HEAD
 changes=$(git status --porcelain --untracked-files=normal)

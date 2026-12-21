@@ -21,7 +21,7 @@ fn emit(frame: Frame) {
     pipe.flush().unwrap();
 }
 
-fn block_in_native_code() {
+fn stalled_lookup(cpu: bool) {
     let tenant = Tenant {
         base: 1,
         max: 1,
@@ -30,18 +30,47 @@ fn block_in_native_code() {
         routes: vec![1],
     };
     let pool = AdaptivePool::new(1, vec![1], vec![tenant]).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let lookup = Lookup::new(pool, 0, 0, deadline.into(), "demo", |_| async {
+    let deadline = Instant::now() + Duration::from_secs(if cpu { 12 } else { 2 });
+    let lookup = Lookup::new(pool, 0, 0, deadline.into(), "demo", move |_| async move {
+        if cpu {
+            emit([4, 1, 1, 1, 99]);
+            return Ok(99);
+        }
         // Only reached after real admission. Leave an uncommitted frame in
         // the pipe and outlive the isolate interrupt, even on a fast host.
         emit(OLD);
         thread::sleep(Duration::from_secs(30));
         Ok(99)
     });
-    let source =
-        "export default async function run(ctx) { return await ctx.tools.lookup('demo'); }";
+    let source = if cpu {
+        "export default async function run(ctx) { await ctx.tools.lookup('demo'); for (;;) {} }"
+    } else {
+        "export default async function run(ctx) { return await ctx.tools.lookup('demo'); }"
+    };
     let _ = execute_until(Trust::Reviewed, source, "null", Some(lookup), deadline);
-    panic!("native block returned before parent termination");
+    panic!("stalled turn returned before parent termination");
+}
+
+fn worker_command(role: &str) -> Command {
+    let exe = std::env::current_exe().unwrap();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if matches!(role, "cpu" | "healthy") {
+        // Install limits only in the disposable process. exec preserves its
+        // PID so the parent observes the worker signal and owns the reap.
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                r#"ulimit -c 0 && ulimit -S -t 1 && ulimit -H -t 3 && exec "$1" "$2""#,
+                "yuzuriha-cpu-test",
+            ])
+            .arg(exe)
+            .arg(role);
+        return command;
+    }
+    let mut command = Command::new(exe);
+    command.arg(role);
+    command
 }
 
 struct Worker(Child);
@@ -72,8 +101,7 @@ impl Turn {
 
     fn run(&mut self, role: &str, entered: Option<mpsc::Sender<()>>) -> (Option<Frame>, bool) {
         let mut worker = Worker(
-            Command::new(std::env::current_exe().unwrap())
-                .arg(role)
+            worker_command(role)
                 .env_clear()
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -105,6 +133,15 @@ impl Turn {
             }
             thread::sleep(Duration::from_millis(10));
         };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if role == "cpu" {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(
+                status.signal(),
+                Some(libc::SIGXCPU),
+                "expected CPU limit before wall cutoff"
+            );
+        }
         let frame = reader.join().unwrap();
         if frame.is_none() || !status.success() || Instant::now() >= self.deadline {
             self.key = None;
@@ -122,7 +159,8 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
-        Some("blocked") => return block_in_native_code(),
+        Some("blocked") => return stalled_lookup(false),
+        Some("cpu") => return stalled_lookup(true),
         Some("truncated") => {
             std::io::stdout().write_all(&FAILED[..3]).unwrap();
             std::io::stdout().flush().unwrap();
@@ -150,15 +188,15 @@ fn main() {
     let pool = AdaptivePool::new(2, vec![2], vec![tenant; 2]).unwrap();
     let empty = pool.snapshot();
     let rt = runtime();
-    // The process watchdog must reap before the parent reservation expires.
-    let budget = tokio::time::Instant::now() + Duration::from_secs(30);
+    // Keep the admission deadline independent of previous test cases.
+    let budget = || tokio::time::Instant::now() + Duration::from_secs(30);
     for (role, expected) in [("truncated", None), ("failed", Some(FAILED))] {
         let mut failed = Turn {
             key: Some([0, 1, 1, 1]),
             deadline: Instant::now() + Duration::from_secs(5),
         };
         let crash = pool
-            .try_start(0, 0, budget, || async {
+            .try_start(0, 0, budget(), || async {
                 Ok::<_, ()>(failed.run(role, None))
             })
             .unwrap();
@@ -174,6 +212,28 @@ fn main() {
         assert_eq!(pool.snapshot(), empty);
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let mut cpu = Turn {
+            key: Some([4, 1, 1, 1]),
+            deadline: Instant::now() + Duration::from_secs(6),
+        };
+        let job = pool
+            .try_start(0, 0, budget(), || async {
+                Ok::<_, ()>(cpu.run("cpu", None))
+            })
+            .unwrap();
+        let (candidate, ok) = rt.block_on(job).unwrap();
+        assert_eq!(candidate, Some([4, 1, 1, 1, 99]));
+        assert!(!ok);
+        assert_eq!(cpu.key, None);
+        assert_eq!(cpu.accept(candidate.unwrap(), true), None);
+        assert_eq!(pool.snapshot(), empty);
+        println!(
+            "cpu_fixture=SIGXCPU soft_seconds=1 hard_seconds=3 stale_reply=denied pool=restored"
+        );
+    }
+
     let (tx, rx) = mpsc::channel();
     let mut turn = Turn {
         key: Some([1, 1, 1, 1]),
@@ -181,7 +241,7 @@ fn main() {
     };
     let cutoff = turn.deadline;
     let blocked = pool
-        .try_start(0, 0, budget, move || async move {
+        .try_start(0, 0, budget(), move || async move {
             let result = turn.run("blocked", Some(tx));
             Ok::<_, ()>((turn, result))
         })
@@ -194,7 +254,7 @@ fn main() {
         // Tenant zero is at its cap. Its next job must wait while a separate
         // tenant can still finish a real actor under the same upstream cap.
         let replacement = pool
-            .try_start(0, 0, budget, || async {
+            .try_start(0, 0, budget(), || async {
                 let mut next = Turn {
                     key: Some([2, 1, 1, 1]),
                     deadline: Instant::now() + Duration::from_secs(10),
@@ -204,7 +264,7 @@ fn main() {
             })
             .unwrap();
         let peer = pool
-            .try_start(1, 0, budget, || async {
+            .try_start(1, 0, budget(), || async {
                 let mut peer = Turn {
                     key: Some([3, 1, 1, 1]),
                     deadline: cutoff,

@@ -130,5 +130,19 @@ complete replies and checks the parent pool returns to its initial state.
 
 Process supervision is test-only. Library calls still run in-process.
 Forced exit skips Rust cleanup and cannot undo external effects. This
-fixture has no descendants. It establishes no CPU
-or memory bound, sandbox guarantee or production restart policy.
+fixture has no descendants. It establishes no memory bound, sandbox
+guarantee or production restart policy.
+
+On macOS and Linux, two fixed child roles run under a process CPU limit.
+The launcher disables core dumps and sets a one-second soft limit and a
+three-second hard limit before replacing itself with the worker. Failure
+to set either limit fails the test. The busy actor completes a lookup and
+loops in JavaScript. The parent requires the lookup marker and a
+`SIGXCPU` exit. A six-second wall timeout kills a stalled child and fails
+this check. A healthy child under the same policy must return 42.
+
+The CPU budget includes launch and engine setup. This fixture tests the
+soft-limit signal with the default signal disposition. It does not test
+hard-limit enforcement, aggregate tenant quotas or descendants. Other
+platforms omit this case. The engine test uses `libc` only to identify
+the platform signal. The core dependency graph is unchanged.

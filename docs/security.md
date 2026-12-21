@@ -108,9 +108,12 @@ valid lookup grant must produce zero callbacks on denial. The default trust
 mode must stay closed. No switch enables untrusted work.
 
 **Decision — disabled.** No independent reviewer has approved a configuration.
-No OS policy is installed by this suite. Native sandbox status, CPU quotas,
+No OS sandbox is installed by this suite. Native sandbox status, tenant CPU quotas,
 process memory, heap and external buffer limits remain unverified. The
-supervisor is a test fixture. Passing CI cannot authorize a deployment.
+[supervisor fixture](../engine/README.md#worker-recovery) checks process
+CPU signal delivery for a busy child and normal completion for a second
+child under the same limits on macOS and Linux. The
+ordinary runner has no CPU limit. Passing CI cannot authorize a deployment.
 
 For each proposed configuration, retain the clean commit and CI run, artifact
 digest, native flags, observed sandbox state, OS policy revision, measured

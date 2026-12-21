@@ -16,3 +16,6 @@ deno_error = "=0.7.1"
 [[test]]
 name = "supervisor"
 harness = false
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
+libc = "0.2"
