@@ -70,6 +70,33 @@ fn interrupts_and_recovers() {
         assert_eq!(execute(Trust::Reviewed, healthy, "21").unwrap(), "42");
     }
 
+    // Count cumulative creation, including settled promises and async continuations.
+    for body in [
+        "void ctx.tools.lookup('demo'); for(let i=0;i<5000;i++) new Promise(() => {});",
+        "for(let i=0;i<5000;i++) await Promise.resolve(i);",
+        "return { toJSON() { for(let i=0;i<5000;i++) Promise.resolve(i); return 1; } };",
+    ] {
+        let src = format!("export default async function run(ctx) {{ {body} return 1; }}");
+        let lookup = Lookup::new(
+            p.clone(),
+            0,
+            0,
+            tokio::time::Instant::now() + Duration::from_secs(30),
+            "demo",
+            |_| std::future::pending(),
+        );
+        let result = execute_until(
+            Trust::Reviewed,
+            &src,
+            "null",
+            Some(lookup),
+            Instant::now() + Duration::from_secs(3),
+        );
+        assert_eq!(result, Err(Error::PromiseLimit), "{body}");
+        assert_eq!(p.snapshot(), empty);
+        assert_eq!(execute(Trust::Reviewed, healthy, "21").unwrap(), "42");
+    }
+
     // The lookup's own budget is longer. A late fallback must not escape
     // the outer deadline, and dropping the worker must cancel the callback.
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();

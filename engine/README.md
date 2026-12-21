@@ -97,8 +97,23 @@ serialization, abandoned and blocked lookups, and recovery.
 
 The owner cannot interrupt compiler work, native blocking callbacks or
 destructors. Terminating JavaScript is best effort. This is a wall timer,
-not a CPU quota. Process memory, external buffers, JS promise counts and
-OS containment remain outside this experiment.
+separate from CPU accounting. Process memory, external buffers and OS
+containment remain outside this experiment.
+
+## Promise budget
+
+Each fresh worker installs an isolate hook just before invocation. The
+experimental `PROMISE_LIMIT` is 4,096 V8 initialization events per call.
+This includes wrapper code, async continuations and serialization. Setup
+and module evaluation precede the hook. Resolving a promise never restores
+budget. The first excess event requests termination and disqualifies the
+result with `Error::PromiseLimit`. An expired wall deadline takes priority.
+
+This threshold is a fixture policy. V8 may continue briefly after the
+interrupt request. A single promise can retain large allocations, so this
+count cannot establish a heap bound.
+
+## Worker recovery
 
 The [supervisor test](tests/supervisor.rs) deliberately blocks a native
 lookup in a separate child. The test parent revokes the turn at its outer

@@ -4,11 +4,15 @@
 #![deny(missing_docs)]
 
 mod lookup;
+mod promises;
 mod watchdog;
 use deno_core::{Extension, JsRuntime, ModuleSpecifier, RuntimeOptions, v8};
 pub use lookup::Lookup;
 use std::time::{Duration, Instant};
 use std::{fmt, sync::OnceLock, thread};
+
+/// Maximum cumulative V8 promise initializations during invocation, including host glue.
+pub const PROMISE_LIMIT: usize = 4096;
 
 /// Maximum UTF-8 bytes in either the input or serialized output.
 pub const JSON_LIMIT: usize = 64 * 1024;
@@ -38,6 +42,8 @@ pub enum Error {
     Worker,
     /// The wall deadline expired before a result was accepted.
     Deadline,
+    /// The invocation exceeded its cumulative promise budget.
+    PromiseLimit,
     /// Module evaluation failed.
     Module,
     /// The promise rejected or could not make progress.
@@ -220,6 +226,7 @@ async fn run(
     if Instant::now() >= deadline {
         return Err(Error::Deadline);
     }
+    promises::arm(js.v8_isolate())?;
     guard.arm(js.v8_isolate().thread_safe_handle())?;
     let outcome = tokio::time::timeout_at(deadline.into(), async {
         if Instant::now() >= deadline {
@@ -242,6 +249,9 @@ async fn run(
     drop(guard);
     if Instant::now() >= deadline {
         return Err(Error::Deadline);
+    }
+    if promises::exceeded() {
+        return Err(Error::PromiseLimit);
     }
     outcome.map_err(|_| Error::Deadline)?
 }
