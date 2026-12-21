@@ -30,7 +30,7 @@ Each input and serialized result may contain up to 64 KiB of UTF-8.
 JavaScript number precision and JSON.stringify rules apply. Invalid results
 include top-level undefined, cycles and BigInt. Output is checked after
 serialization. Untrusted code could allocate or loop indefinitely before
-returning. No watchdog or memory ceiling exists.
+returning. No OS resource ceiling exists.
 
 ## Restrictions and review
 
@@ -74,6 +74,28 @@ Reservation happens synchronously in Rust, including calls made directly
 to the native op. Polling is lazy. The operation future owns its ticket,
 so dropping the runtime cancels outstanding local work on return or failure.
 Do not spawn detached work. A remote write may already have happened.
-The lookup deadline cannot interrupt synchronous JavaScript or limit
-the whole actor turn. The host must use nonblocking, nonpanicking handlers
+A lookup deadline limits the operation. A separate wall deadline covers the turn. The host must use nonblocking, nonpanicking handlers
 and destructors. No asynchronous tool is granted by plain `execute`.
+
+## Wall deadline
+
+`execute_until` accepts a monotonic deadline. Both convenience functions
+default to five seconds. An earlier lookup deadline still applies. Source
+preparation and worker setup consume time. The runner checks the deadline
+before dispatch and after joining the worker.
+
+The synchronous owner waits on a channel private to one worker. Before
+calling JavaScript, the worker arms the owner with a thread-safe V8 interrupt
+handle. At expiry the owner requests termination of that isolate. A Tokio
+timer also wakes stalled asynchronous calls. Teardown releases pending
+lookup reservations. Each invocation starts with a fresh isolate and
+channel. There is no automatic retry or reuse after a timeout.
+
+The [termination test](tests/deadline.rs) runs in a child process with a
+separate outer timeout. It checks loops before and after an await, stalled
+serialization, abandoned and blocked lookups, and recovery.
+
+The owner cannot interrupt compiler work, native blocking callbacks or
+destructors. Terminating JavaScript is best effort. This is a wall timer,
+not a CPU quota. Process memory, external buffers, JS promise counts and
+OS containment remain outside this experiment.

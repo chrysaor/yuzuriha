@@ -18,6 +18,10 @@ pub struct Lookup {
     handler: Box<dyn FnOnce(String) -> Response + Send>,
 }
 impl Lookup {
+    pub(crate) fn clamp(&mut self, at: Instant) {
+        self.deadline = self.deadline.min(at);
+    }
+
     /// Bind an object ID authorized by the host for this tenant.
     /// The handler runs only after admission. Include the entire bounded read
     /// in its future and never detach work. The deadline includes preparation.

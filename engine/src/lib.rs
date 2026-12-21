@@ -1,11 +1,13 @@
 //! Experimental synchronous V8 runner for reviewed, terminating fixtures only.
-//! Never accept arbitrary uploads. No watchdog, heap limit or OS sandbox.
+//! Never accept arbitrary uploads. No hard CPU or heap limit or OS sandbox.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 mod lookup;
+mod watchdog;
 use deno_core::{Extension, JsRuntime, ModuleSpecifier, RuntimeOptions, v8};
 pub use lookup::Lookup;
+use std::time::{Duration, Instant};
 use std::{fmt, sync::OnceLock, thread};
 
 /// Maximum UTF-8 bytes in either the input or serialized output.
@@ -34,6 +36,8 @@ pub enum Error {
     WrongOwner,
     /// A worker or engine could not start or terminated unexpectedly.
     Worker,
+    /// The wall deadline expired before a result was accepted.
+    Deadline,
     /// Module evaluation failed.
     Module,
     /// The promise rejected or could not make progress.
@@ -51,10 +55,16 @@ impl std::error::Error for Error {}
 /// Prepare and run one reviewed actor in a fresh runtime. Pass only JSON data.
 ///
 /// Call synchronously from the same parent thread for the life of the process.
-/// This joins an OS thread and must not run on a Tokio worker. Synchronous JS
-/// can block forever. The caller owns trust, CPU and memory policy.
+/// This joins an OS thread and must not run on a Tokio worker. The default
+/// wall budget is five seconds. The caller owns trust, CPU and memory policy.
 pub fn execute(trust: Trust, source: &str, input: &str) -> Result<String, Error> {
-    execute_inner(trust, source, input, None)
+    execute_until(
+        trust,
+        source,
+        input,
+        None,
+        Instant::now() + Duration::from_secs(5),
+    )
 }
 
 /// Execute a reviewed fixture with one host-selected asynchronous lookup.
@@ -65,23 +75,43 @@ pub fn execute_with_lookup(
     input: &str,
     lookup: Lookup,
 ) -> Result<String, Error> {
-    execute_inner(trust, source, input, Some(lookup))
+    execute_until(
+        trust,
+        source,
+        input,
+        Some(lookup),
+        Instant::now() + Duration::from_secs(5),
+    )
 }
 
-fn execute_inner(
+/// Run one reviewed invocation with a shared wall deadline.
+///
+/// The watchdog can interrupt JavaScript. Compilation and blocking Rust
+/// code are not preemptible. Never rely on this as an OS resource limit.
+pub fn execute_until(
     trust: Trust,
     source: &str,
     input: &str,
-    lookup: Option<Lookup>,
+    mut lookup: Option<Lookup>,
+    deadline: Instant,
 ) -> Result<String, Error> {
     if trust != Trust::Reviewed {
         return Err(Error::UnsupportedTrust);
+    }
+    if Instant::now() >= deadline {
+        return Err(Error::Deadline);
+    }
+    if let Some(grant) = &mut lookup {
+        grant.clamp(deadline.into());
     }
     if input.len() > JSON_LIMIT || serde_json::from_str::<serde_json::Value>(input).is_err() {
         return Err(Error::InvalidInput);
     }
     let module =
         yuzuriha_typescript::prepare(source, Default::default()).map_err(Error::Prepare)?;
+    if Instant::now() >= deadline {
+        return Err(Error::Deadline);
+    }
     static OWNER: OnceLock<thread::ThreadId> = OnceLock::new();
     let here = thread::current().id();
     if *OWNER.get_or_init(|| {
@@ -92,7 +122,8 @@ fn execute_inner(
         return Err(Error::WrongOwner);
     }
     thread::scope(|scope| {
-        thread::Builder::new()
+        let (watchdog, guard) = watchdog::pair();
+        let worker = thread::Builder::new()
             .name("yuzuriha-v8".into())
             .stack_size(8 * 1024 * 1024)
             .spawn_scoped(scope, move || {
@@ -100,11 +131,19 @@ fn execute_inner(
                     .enable_all()
                     .build()
                     .map_err(|_| Error::Worker)?;
-                runtime.block_on(run(module, input, lookup))
+                if Instant::now() >= deadline {
+                    return Err(Error::Deadline);
+                }
+                runtime.block_on(run(module, input, lookup, deadline, guard))
             })
-            .map_err(|_| Error::Worker)?
-            .join()
-            .map_err(|_| Error::Worker)?
+            .map_err(|_| Error::Worker)?;
+        watchdog.supervise(deadline);
+        let result = worker.join().map_err(|_| Error::Worker)?;
+        if Instant::now() >= deadline {
+            Err(Error::Deadline)
+        } else {
+            result
+        }
     })
 }
 
@@ -119,7 +158,13 @@ const INVOKE: &str = r#"(async (entry, json) => {
     try { return stringify(value); } catch { return undefined; }
 })"#;
 
-async fn run(module: String, input: &str, lookup: Option<Lookup>) -> Result<String, Error> {
+async fn run(
+    module: String,
+    input: &str,
+    lookup: Option<Lookup>,
+    deadline: Instant,
+    guard: watchdog::Guard,
+) -> Result<String, Error> {
     let filter = Extension {
         name: "yuzuriha_fixture",
         middleware_fn: Some(Box::new(|op| match op.name {
@@ -172,16 +217,31 @@ async fn run(module: String, input: &str, lookup: Option<Lookup>) -> Result<Stri
             [v8::Global::new(scope, entry), v8::Global::new(scope, data)],
         )
     };
-    let call = js.call_with_args(&invoke, &args);
-    let value = js
-        .with_event_loop_promise(call, Default::default())
-        .await
-        .map_err(|_| Error::Execution)?;
-    deno_core::scope!(scope, js);
-    let text = v8::Local::<v8::String>::try_from(v8::Local::new(scope, value))
-        .map_err(|_| Error::InvalidResult)?;
-    if text.utf8_length(scope) > JSON_LIMIT {
-        return Err(Error::InvalidResult);
+    if Instant::now() >= deadline {
+        return Err(Error::Deadline);
     }
-    Ok(text.to_rust_string_lossy(scope))
+    guard.arm(js.v8_isolate().thread_safe_handle())?;
+    let outcome = tokio::time::timeout_at(deadline.into(), async {
+        if Instant::now() >= deadline {
+            return Err(Error::Deadline);
+        }
+        let call = js.call_with_args(&invoke, &args);
+        let value = js
+            .with_event_loop_promise(call, Default::default())
+            .await
+            .map_err(|_| Error::Execution)?;
+        deno_core::scope!(scope, js);
+        let text = v8::Local::<v8::String>::try_from(v8::Local::new(scope, value))
+            .map_err(|_| Error::InvalidResult)?;
+        if text.utf8_length(scope) > JSON_LIMIT {
+            return Err(Error::InvalidResult);
+        }
+        Ok(text.to_rust_string_lossy(scope))
+    })
+    .await;
+    drop(guard);
+    if Instant::now() >= deadline {
+        return Err(Error::Deadline);
+    }
+    outcome.map_err(|_| Error::Deadline)?
 }
