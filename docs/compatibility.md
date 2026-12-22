@@ -1,11 +1,16 @@
 # 1.0 readiness review
 
-**Defer 1.0.** This review covers the Tokio core at
+**Defer 1.0.** The [0.2.0 release record](https://github.com/chrysaor/yuzuriha/issues/32)
+tracks the policy API and upgrade checks. The existing constructors keep
+fixed limits. Independent integration feedback remains open.
+
+## Original assessment
+
+This review covers the Tokio core at
 [95024e2](https://github.com/chrysaor/yuzuriha/tree/95024e25849630d17fae612a9e99fb916b57b176)
-against crates.io 0.1.0. Only one release exists. Two local simulations
-passed, but neither a released upgrade nor independent integration feedback
-has tested the contract. The optional borrowing policy has no published
-upgrade history. No release date or new support commitment follows.
+against crates.io 0.1.0. At review time only one release existed. Two
+local simulations passed. A registry upgrade and independent integration
+feedback were still outstanding.
 
 ## Surface to preserve
 

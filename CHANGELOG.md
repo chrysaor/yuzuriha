@@ -1,9 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-23
 
 - Add `AdaptivePool::with_policies` to select fixed or dynamic borrowing
   per tenant. Existing constructors retain the fixed maximum.
+- Use `TenantPolicy::Dynamic { slow_after }` to restrict new admissions
+  to the tenant base while any grant reaches the threshold. Active calls
+  continue. Both the threshold and base must be positive.
+- Upgrade the Cargo dependency from `"0.1.0"` to `"0.2.0"`. Existing callers
+  can keep their constructors. Rust 1.85 and Tokio 1.47 remain supported.
+  The dependency graph and default Tokio features are unchanged.
+
+The TypeScript and V8 experiments and memory-based resizing tests are
+outside the public API.
 
 ## 0.1.0 — 2026-12-22
 

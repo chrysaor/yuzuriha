@@ -1,7 +1,8 @@
 # Release checklist
 
 A successful dry run does not authorize a release. Record the evidence on
-[the release issue](https://github.com/chrysaor/yuzuriha/issues/13).
+the issue for each release. See [0.1.0](https://github.com/chrysaor/yuzuriha/issues/13)
+and [0.2.0](https://github.com/chrysaor/yuzuriha/issues/32).
 Repeat candidate checks when the revision changes.
 
 ## Candidate
@@ -32,7 +33,7 @@ cargo package --list --locked
 cargo package --locked
 make consumer
 cargo publish --dry-run --locked
-shasum -a 256 target/package/yuzuriha-0.1.0.crate
+shasum -a 256 target/package/yuzuriha-0.2.0.crate
 ```
 
 ## Maintainer approval and publication

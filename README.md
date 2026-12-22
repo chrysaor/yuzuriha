@@ -19,13 +19,13 @@ One tenant is busy overnight. Another comes online in the morning.
 Yuzuriha lets the first borrow idle slots and gives the second priority
 as calls finish. Running calls keep their slots.
 
-**0.1.0** · Rust 1.85+ · Tokio `sync` and `time` · No background tasks
+**0.2.0** · Rust 1.85+ · Tokio `sync` and `time` · No background tasks
 
 ## Install
 
 ```toml
 [dependencies]
-yuzuriha = "0.1.0"
+yuzuriha = "0.2.0"
 tokio = { version = "1.47", features = ["macros", "rt", "time"] }
 ```
 
@@ -58,9 +58,10 @@ budget. Use `Pool::try_new` and `try_lane` for limits read from configuration.
 
 ### Choose how a tenant borrows slots
 
-On the main branch, `AdaptivePool::with_policies` accepts a policy per
-tenant. This API is unreleased. `AdaptivePool::new` keeps its existing
-behavior, equivalent to `TenantPolicy::Fixed` for every tenant.
+Starting with 0.2.0, `AdaptivePool::with_policies` accepts a policy per
+tenant. When upgrading from 0.1.0, change the dependency to `"0.2.0"`.
+Keep `AdaptivePool::new` for the existing fixed maximum, or opt into
+`TenantPolicy::Dynamic` with a positive base and a positive age threshold.
 
 ```rust
 use std::time::Duration;
@@ -151,7 +152,14 @@ A base is a priority under contention. A saturated route can delay a tenant
 indefinitely. The core controls concurrent calls within one pool. Rate limits,
 retries, distributed quotas and JavaScript isolation belong to the host.
 
-## TypeScript experiment
+## What the crate includes
+
+The core enforces slot limits and queue bounds. Dynamic borrowing responds
+to the age of active reservations. Memory-based resizing remains a test
+experiment. See the [scheduler measurements](https://github.com/chrysaor/yuzuriha/blob/main/bench/results/113f573/README.md)
+for contention and deep-queue costs under the fixed policy.
+
+### TypeScript experiment
 
 The separate [TypeScript package](https://github.com/chrysaor/yuzuriha/tree/main/typescript)
 prepares a trusted async actor as JavaScript ESM. Run `make typescript-check`
@@ -160,8 +168,9 @@ to verify the reviewed lookup fixture with Node.js. For a separate
 run `make engine-check`. It runs a reviewed TypeScript actor that awaits
 [`ctx.tools.lookup(id)`](https://github.com/chrysaor/yuzuriha/blob/main/engine/examples/lookup.rs)
 under the Rust pool's admission limits, without Node.
-Untrusted scripts are unsupported. Neither compiler nor engine is linked
-into the Tokio admission library.
+Untrusted scripts remain disabled. The [worker isolation checks](https://github.com/chrysaor/yuzuriha/blob/main/docs/security.md#qualification-decision-for-reviewed-fixtures)
+cover reviewed fixtures. The compiler, engine and process controls stay
+outside the Tokio crate.
 
 ## Verify and contribute
 
