@@ -17,6 +17,7 @@ enum Ending {
     RevokePeer,
     ExhaustOuter,
     ExhaustPeer,
+    PoisonPeer,
 }
 
 fn pool() -> AdaptivePool {
@@ -83,6 +84,7 @@ fn peer_finishes_while_lookup_is_held() {
                     Ending::CancelPeer,
                     Ending::ExhaustOuter,
                     Ending::ExhaustPeer,
+                    Ending::PoisonPeer,
                     Ending::Resume,
                 ] {
                     let deadline = Instant::now() + Duration::from_secs(5);
@@ -188,7 +190,7 @@ async fn pair(
     };
     let peer = mailbox
         .submit(1, input, deadline, |data| async move {
-            run(
+            let reply = run(
                 b.0.clone().into(),
                 &data,
                 (!matches!(ending, Ending::RevokePeer)).then_some(lookup_b),
@@ -196,7 +198,12 @@ async fn pair(
                 guard_b,
                 None,
             )
-            .await
+            .await?;
+            // Inject a worker failure after the lookup, before publishing B.
+            if matches!(ending, Ending::PoisonPeer) {
+                return Err(Error::Worker);
+            }
+            Ok(reply)
         })
         .unwrap();
     if hold_peer {
@@ -216,6 +223,11 @@ async fn pair(
         }
         assert!(peer_release.send(42).is_err());
         assert_eq!(mailbox.available(), (2 * JSON_LIMIT - outer_bytes, 1));
+    } else if matches!(ending, Ending::PoisonPeer) {
+        assert_eq!(
+            peer.await.err(),
+            Some(TurnError::Failed(Failure::Upstream(Error::Worker)))
+        );
     } else if matches!(ending, Ending::RevokePeer) {
         assert_eq!(peer.await.unwrap().text(), r#""denied""#);
     } else if matches!(ending, Ending::ExhaustPeer) {
@@ -231,7 +243,10 @@ async fn pair(
     if matches!(ending, Ending::Shutdown) {
         mailbox.shutdown();
     }
-    if matches!(ending, Ending::Shutdown | Ending::ShutdownBoth) {
+    if matches!(
+        ending,
+        Ending::Shutdown | Ending::ShutdownBoth | Ending::PoisonPeer
+    ) {
         assert_eq!(held.await.err(), Some(TurnError::Shutdown));
         assert!(release.send(41).is_err());
     } else if matches!(ending, Ending::Cancel) {

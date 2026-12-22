@@ -84,9 +84,26 @@ futures and discards a reply if shutdown starts in its final poll. The
 driver must still poll or drop every admitted future in safe isolate order.
 Shutdown cannot preempt blocking native code or retract delivered replies.
 
+### Retirement and reply delivery
+
+Each mailbox represents one worker generation. Each slot has one fixed
+tenant and actor. The host creates a unique in-process token for the
+turn's single final reply. The receiver checks token identity, generation
+liveness and deadline before accepting that reply once. A mismatched
+reply releases its reservation and leaves the expected reply eligible.
+Lookup responses travel over separate one-shot channels. These identities
+do not cross a process boundary.
+
+Worker failure, heap pressure or backing-store denial closes admission
+before the failed turn releases its actor slot. Waiting work stops and
+buffered results become invalid. The mailbox never retries an operation.
+The nested test injects a worker error after B's lookup, checks that A's
+late response fails, then runs a fresh pair on the same OS thread.
+This exercises logical retirement while the process remains healthy.
+
 Production reuse still requires a scheduler with bounded shutdown latency,
-generation-checked completions across restart, OS resource enforcement
-and independent review.
+process replacement after a fatal engine failure, OS resource enforcement
+and independent isolation review.
 
 ## What to measure
 

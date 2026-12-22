@@ -182,3 +182,80 @@ fn invalid_json_cannot_hold_a_queue_position() {
     assert_eq!(mailbox.inputs.available_permits(), JSON_LIMIT);
     assert_eq!(mailbox.replies.available_permits(), 2);
 }
+
+#[test]
+fn poisoned_worker_stops_queued_and_new_turns() {
+    runtime().block_on(async {
+        let pool = queued();
+        let empty = pool.snapshot();
+        for error in [Error::Worker, Error::HeapLimit, Error::BufferLimit] {
+            let mailbox = Mailbox::new(pool.clone(), 2, 2);
+            let active = mailbox
+                .submit(0, "1", deadline(), |_| ready(Err(error)))
+                .unwrap();
+            let waiting = mailbox.submit(0, "2", deadline(), echo).unwrap();
+            assert_eq!(
+                active.await.err(),
+                Some(TurnError::Failed(Failure::Upstream(error)))
+            );
+            assert_eq!(waiting.await.err(), Some(TurnError::Shutdown));
+            assert_eq!(
+                mailbox.submit(0, "3", deadline(), echo).err(),
+                Some(Reject::Closed)
+            );
+            assert_eq!(mailbox.available(), (2, 2));
+            assert_eq!(pool.snapshot(), empty);
+        }
+    });
+}
+
+#[test]
+fn replacement_rejects_stale_misrouted_and_duplicate_replies() {
+    runtime().block_on(async {
+        let pool = super::super::pool();
+        let old = Mailbox::new(pool.clone(), 2, 2);
+        let at = deadline();
+        let (mut retired, first) = old.dispatch(0, "1", at, echo).unwrap();
+        let first = first.await.unwrap();
+        let (_, late) = old.dispatch(0, "2", at, echo).unwrap();
+        let late = late.await.unwrap();
+        old.shutdown();
+        assert_eq!(
+            retired.accept(first, Instant::now()).err(),
+            Some(TurnError::Shutdown)
+        );
+
+        let new = Mailbox::new(pool, 4, 4);
+        let (mut receipt, current) = new.dispatch(0, "3", at, echo).unwrap();
+        let current = current.await.unwrap();
+        assert_eq!(
+            receipt.accept(late, Instant::now()).err(),
+            Some(TurnError::UnexpectedReply)
+        );
+        assert_eq!(old.available(), (2, 2));
+        for slot in [1, 0] {
+            let (_, other) = new.dispatch(slot, "4", at, echo).unwrap();
+            assert_eq!(
+                receipt.accept(other.await.unwrap(), Instant::now()).err(),
+                Some(TurnError::UnexpectedReply)
+            );
+        }
+        // Simulate a second delivery with the same token and its own slot.
+        let (_, extra) = new.dispatch(0, "5", at, echo).unwrap();
+        let duplicate = Completion {
+            turn: current.turn.clone(),
+            reply: extra.await.unwrap().reply,
+        };
+        assert_eq!(receipt.accept(current, Instant::now()).unwrap().text(), "3");
+        assert_eq!(
+            receipt.accept(duplicate, Instant::now()).err(),
+            Some(TurnError::UnexpectedReply)
+        );
+        let (mut expired, buffered) = new.dispatch(0, "6", at, echo).unwrap();
+        assert_eq!(
+            expired.accept(buffered.await.unwrap(), at).err(),
+            Some(TurnError::Failed(Failure::Deadline))
+        );
+        assert_eq!(new.available(), (4, 4));
+    });
+}

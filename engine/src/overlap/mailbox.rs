@@ -10,7 +10,7 @@ pub(super) struct Mailbox {
     actors: AdaptivePool,
     inputs: Arc<Semaphore>,
     replies: Arc<Semaphore>,
-    stop: watch::Sender<bool>,
+    stop: Arc<watch::Sender<bool>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24,6 +24,7 @@ pub(super) enum Reject {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum TurnError {
     Shutdown,
+    UnexpectedReply,
     Failed(Failure<Error>),
 }
 
@@ -38,13 +39,45 @@ impl Reply {
     }
 }
 
+// One fixed tenant/actor per slot and one final result per turn. A fresh
+// allocation cannot alias a previous turn while either endpoint exists.
+struct Turn {
+    generation: watch::Receiver<bool>,
+    slot: usize,
+    deadline: Instant,
+}
+
+struct Completion {
+    turn: Arc<Turn>,
+    reply: Reply,
+}
+
+struct Receipt(Option<Arc<Turn>>);
+
+impl Receipt {
+    fn accept(&mut self, completion: Completion, now: Instant) -> Result<Reply, TurnError> {
+        let expected = self.0.as_ref().ok_or(TurnError::UnexpectedReply)?;
+        if !Arc::ptr_eq(expected, &completion.turn) {
+            return Err(TurnError::UnexpectedReply);
+        }
+        if expected.generation.has_changed().unwrap_or(true) {
+            return Err(TurnError::Shutdown);
+        }
+        if expected.deadline <= now {
+            return Err(TurnError::Failed(Failure::Deadline));
+        }
+        self.0.take();
+        Ok(completion.reply)
+    }
+}
+
 impl Mailbox {
     pub(super) fn new(actors: AdaptivePool, input_bytes: usize, replies: usize) -> Self {
         Self {
             actors,
             inputs: Arc::new(Semaphore::new(input_bytes)),
             replies: Arc::new(Semaphore::new(replies)),
-            stop: watch::channel(false).0,
+            stop: Arc::new(watch::channel(false).0),
         }
     }
 
@@ -66,6 +99,27 @@ impl Mailbox {
         deadline: Instant,
         work: F,
     ) -> Result<impl Future<Output = Result<Reply, TurnError>> + use<F, Fut>, Reject>
+    where
+        F: FnOnce(Box<str>) -> Fut,
+        Fut: Future<Output = Result<String, Error>>,
+    {
+        let (mut receipt, job) = self.dispatch(actor, input, deadline, work)?;
+        Ok(async move { receipt.accept(job.await?, Instant::now()) })
+    }
+
+    fn dispatch<F, Fut>(
+        &self,
+        actor: usize,
+        input: &str,
+        deadline: Instant,
+        work: F,
+    ) -> Result<
+        (
+            Receipt,
+            impl Future<Output = Result<Completion, TurnError>> + use<F, Fut>,
+        ),
+        Reject,
+    >
     where
         F: FnOnce(Box<str>) -> Fut,
         Fut: Future<Output = Result<String, Error>>,
@@ -98,11 +152,27 @@ impl Mailbox {
             return Err(Reject::Input);
         }
         let data = Box::<str>::from(input);
+        let retire = Arc::downgrade(&self.stop);
+        let turn = Arc::new(Turn {
+            generation: stop.clone(),
+            slot: actor,
+            deadline,
+        });
+        let receipt = Receipt(Some(turn.clone()));
         let job = self
             .actors
-            .try_start(actor, 0, deadline.into(), move || async move {
+            .try_start(turn.slot, 0, deadline.into(), move || async move {
                 let _input_bytes = input_bytes;
-                let result = work(data).await?;
+                let result = work(data).await;
+                // Signal before releasing the actor reservation can promote a waiter.
+                if matches!(
+                    result,
+                    Err(Error::Worker | Error::HeapLimit | Error::BufferLimit)
+                ) && let Some(sender) = retire.upgrade()
+                {
+                    sender.send_replace(true);
+                }
+                let result = result?;
                 if result.len() > JSON_LIMIT {
                     return Err(Error::InvalidResult);
                 }
@@ -112,7 +182,7 @@ impl Mailbox {
                 })
             })
             .map_err(Reject::Admission)?;
-        Ok(async move {
+        Ok((receipt, async move {
             if stop.has_changed().unwrap_or(true) {
                 return Err(TurnError::Shutdown);
             }
@@ -124,13 +194,10 @@ impl Mailbox {
                     Either::Right((result, _)) => result,
                 }
             };
-            // The operation may initiate shutdown in its final poll.
-            // Commit only if the sender is still live and unchanged.
-            if stop.has_changed().unwrap_or(true) {
-                return Err(TurnError::Shutdown);
-            }
-            result.map_err(TurnError::Failed)
-        })
+            result
+                .map(|reply| Completion { turn, reply })
+                .map_err(TurnError::Failed)
+        }))
     }
 }
 
