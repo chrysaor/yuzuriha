@@ -194,6 +194,14 @@ while the first tenant's next job stays queued. Reaping the child frees
 the slot for that job. The test also covers failed exits with partial and
 complete replies and checks the parent pool returns to its initial state.
 
+The lost-acknowledgement case records a synthetic write on a separate
+pipe and exits before sending a result. The supervisor allows one launch
+per turn, with zero retries. A second launch must produce no write, even
+while a successful reply is awaiting delivery. An expired turn cannot
+start and a reply cannot arrive before launch. The next queued job runs
+in a fresh child and returns 42. This guard lives in the parent turn
+object. It cannot deduplicate a new request or survive a parent restart.
+
 Process supervision is test-only. Library calls still run in-process.
 Forced exit skips Rust cleanup and cannot undo external effects. This
 fixture has no descendants. It establishes no memory bound, sandbox

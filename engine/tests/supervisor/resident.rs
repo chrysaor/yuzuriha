@@ -83,6 +83,7 @@ fn resident_kib(pid: u32, deadline: Instant) -> u64 {
 }
 
 fn supervise(turn: &mut Turn, role: &str) -> bool {
+    assert!(turn.claim_launch());
     let mut worker = Worker(
         worker_command(role)
             .env_clear()
@@ -133,10 +134,7 @@ pub(super) fn check(pool: &AdaptivePool, rt: &tokio::runtime::Runtime) {
     let empty = pool.snapshot();
     for (generation, role, allowed) in [(6, "rss-large", false), (7, "rss-small", true)] {
         let deadline = Instant::now() + Duration::from_secs(8);
-        let mut turn = Turn {
-            key: Some([0, generation, 1, 1, 1]),
-            deadline,
-        };
+        let mut turn = Turn::new([0, generation, 1, 1, 1], deadline);
         let job = pool
             .try_start(0, 0, deadline.into(), || async {
                 Ok::<_, ()>(supervise(&mut turn, role))

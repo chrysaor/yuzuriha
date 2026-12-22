@@ -25,7 +25,8 @@ fn emit(frame: Frame) {
     pipe.flush().unwrap();
 }
 
-fn stalled_lookup(cpu: bool) {
+fn interrupted_lookup(role: &str) {
+    let cpu = role == "cpu";
     let tenant = Tenant {
         base: 1,
         max: 1,
@@ -35,7 +36,14 @@ fn stalled_lookup(cpu: bool) {
     };
     let pool = AdaptivePool::new(1, vec![1], vec![tenant]).unwrap();
     let deadline = Instant::now() + Duration::from_secs(if cpu { 12 } else { 2 });
+    let lost_ack = role == "lost-ack";
     let lookup = Lookup::new(pool, 0, 0, deadline.into(), "demo", move |_| async move {
+        if lost_ack {
+            // A separate pipe records the synthetic side effect even though
+            // the worker exits before producing a completion on stdout.
+            std::io::stderr().write_all(b"W").unwrap();
+            std::process::exit(19);
+        }
         if cpu {
             emit([0, 4, 1, 1, 1, 99]);
             return Ok(99);
@@ -123,13 +131,38 @@ impl Drop for Worker {
 }
 
 struct Turn {
+    started: bool,
     key: Option<[u8; KEY_LEN]>,
     deadline: Instant,
 }
 
 impl Turn {
+    fn new(key: [u8; KEY_LEN], deadline: Instant) -> Self {
+        Self {
+            started: false,
+            key: Some(key),
+            deadline,
+        }
+    }
+
+    // Consume launch permission before spawning. The delivery key can
+    // remain live after exit while the parent validates a buffered reply.
+    fn claim_launch(&mut self) -> bool {
+        if self.started || self.key.is_none() {
+            return false;
+        }
+        if Instant::now() >= self.deadline {
+            self.key = None;
+            return false;
+        }
+        self.started = true;
+        true
+    }
+
     fn matches_live_turn(&self, frame: &Frame) -> bool {
-        Instant::now() < self.deadline && self.key.is_some_and(|key| key == frame[..KEY_LEN])
+        self.started
+            && Instant::now() < self.deadline
+            && self.key.is_some_and(|key| key == frame[..KEY_LEN])
     }
 
     fn accept(&mut self, frame: Frame, success: bool) -> Option<u8> {
@@ -141,8 +174,21 @@ impl Turn {
     }
 
     fn run(&mut self, role: &str, entered: Option<mpsc::Sender<()>>) -> (Option<Frame>, bool) {
+        self.run_child(role, entered, Stdio::inherit())
+    }
+
+    fn run_child(
+        &mut self,
+        role: &str,
+        entered: Option<mpsc::Sender<()>>,
+        diagnostics: Stdio,
+    ) -> (Option<Frame>, bool) {
+        if !self.claim_launch() {
+            return (None, false);
+        }
         let mut worker = Worker(
             worker_command(role)
+                .stderr(diagnostics)
                 .env_clear()
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -183,6 +229,9 @@ impl Turn {
                 "expected CPU limit before wall cutoff"
             );
         }
+        if role == "lost-ack" {
+            assert_eq!(status.code(), Some(19));
+        }
         if matches!(role, "heap" | "prepared-heap") {
             assert_eq!(
                 status.code(),
@@ -206,14 +255,53 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
+fn lost_ack(pool: &AdaptivePool, rt: &tokio::runtime::Runtime) {
+    let empty = pool.snapshot();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut write = Turn::new([0, 8, 1, 1, 1], deadline);
+    let attempt = |turn: &mut Turn| {
+        let (mut records, sink) = std::io::pipe().unwrap();
+        assert_eq!(turn.run_child("lost-ack", None, sink.into()), (None, false));
+        let mut log = Vec::new();
+        records.read_to_end(&mut log).unwrap();
+        log
+    };
+    let mut expired = Turn::new([0, 9, 1, 1, 1], Instant::now());
+    assert!(attempt(&mut expired).is_empty());
+    assert!(expired.key.is_none());
+    let job = pool
+        .try_start(0, 0, deadline.into(), || async {
+            Ok::<_, ()>(attempt(&mut write))
+        })
+        .unwrap();
+    let next = pool
+        .try_start(0, 0, deadline.into(), || async {
+            let mut fresh = Turn::new([0, 2, 1, 1, 1], deadline);
+            assert_eq!(fresh.accept(NEW, true), None, "reply before launch");
+            let (frame, ok) = fresh.run("healthy", None);
+            assert!(attempt(&mut fresh).is_empty());
+            Ok::<_, ()>(fresh.accept(frame.unwrap(), ok))
+        })
+        .unwrap();
+    assert_eq!(pool.snapshot().queued, [1, 0]);
+    assert_eq!(rt.block_on(job).unwrap(), b"W");
+    assert!(write.key.is_none());
+    assert!(
+        attempt(&mut write).is_empty(),
+        "uncertain write was replayed"
+    );
+    assert_eq!(rt.block_on(next).unwrap(), Some(42));
+    assert_eq!(pool.snapshot(), empty);
+    println!("lost_ack_fixture=writes:1 retries:0 next:42 pool:restored");
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Some(role @ ("rss-small" | "rss-large")) => return resident::child(role),
         Some("heap") => return heap_pressure(false),
         Some("prepared-heap") => return heap_pressure(true),
-        Some("blocked") => return stalled_lookup(false),
-        Some("cpu") => return stalled_lookup(true),
+        Some(role @ ("blocked" | "cpu" | "lost-ack")) => return interrupted_lookup(role),
         Some("truncated") => {
             std::io::stdout().write_all(&FAILED[..3]).unwrap();
             std::io::stdout().flush().unwrap();
@@ -274,12 +362,11 @@ fn main() {
         return resident::check(&pool, &rt);
     }
 
+    lost_ack(&pool, &rt);
+
     // These children exit successfully. None may complete tenant zero's turn.
     for role in ["other-tenant", "duplicate", "missing-value"] {
-        let mut turn = Turn {
-            key: Some([0, 2, 1, 1, 1]),
-            deadline: Instant::now() + Duration::from_secs(5),
-        };
+        let mut turn = Turn::new([0, 2, 1, 1, 1], Instant::now() + Duration::from_secs(5));
         let (frame, ok) = turn.run(role, None);
         assert!(ok);
         assert_eq!(frame.and_then(|f| turn.accept(f, ok)), None, "{role}");
@@ -288,10 +375,7 @@ fn main() {
     }
 
     for (role, expected) in [("truncated", None), ("failed", Some(FAILED))] {
-        let mut failed = Turn {
-            key: Some([0, 0, 1, 1, 1]),
-            deadline: Instant::now() + Duration::from_secs(5),
-        };
+        let mut failed = Turn::new([0, 0, 1, 1, 1], Instant::now() + Duration::from_secs(5));
         let crash = pool
             .try_start(0, 0, budget(), || async {
                 Ok::<_, ()>(failed.run(role, None))
@@ -311,10 +395,7 @@ fn main() {
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let mut cpu = Turn {
-            key: Some([0, 4, 1, 1, 1]),
-            deadline: Instant::now() + Duration::from_secs(6),
-        };
+        let mut cpu = Turn::new([0, 4, 1, 1, 1], Instant::now() + Duration::from_secs(6));
         let job = pool
             .try_start(0, 0, budget(), || async {
                 Ok::<_, ()>(cpu.run("cpu", None))
@@ -332,10 +413,7 @@ fn main() {
     }
 
     for role in ["heap", "prepared-heap"] {
-        let mut heap = Turn {
-            key: Some([0, 5, 1, 1, 1]),
-            deadline: Instant::now() + Duration::from_secs(8),
-        };
+        let mut heap = Turn::new([0, 5, 1, 1, 1], Instant::now() + Duration::from_secs(8));
         let job = pool
             .try_start(0, 0, budget(), || async {
                 Ok::<_, ()>(heap.run(role, None))
@@ -352,10 +430,7 @@ fn main() {
         "heap_fixture=HeapLimit requested_bytes={WORKER_HEAP_BYTES} stale_reply=denied pool=restored"
     );
     let (tx, rx) = mpsc::channel();
-    let mut turn = Turn {
-        key: Some([0, 1, 1, 1, 1]),
-        deadline: Instant::now() + Duration::from_secs(5),
-    };
+    let mut turn = Turn::new([0, 1, 1, 1, 1], Instant::now() + Duration::from_secs(5));
     let cutoff = turn.deadline;
     let blocked = pool
         .try_start(0, 0, budget(), move || async move {
@@ -372,20 +447,14 @@ fn main() {
         // tenant can still finish a real actor under the same upstream cap.
         let replacement = pool
             .try_start(0, 0, budget(), || async {
-                let mut next = Turn {
-                    key: Some([0, 2, 1, 1, 1]),
-                    deadline: Instant::now() + Duration::from_secs(10),
-                };
+                let mut next = Turn::new([0, 2, 1, 1, 1], Instant::now() + Duration::from_secs(10));
                 let result = next.run("healthy", None);
                 Ok::<_, ()>((next, result))
             })
             .unwrap();
         let peer = pool
             .try_start(1, 0, budget(), || async {
-                let mut peer = Turn {
-                    key: Some([1, 3, 1, 1, 1]),
-                    deadline: cutoff,
-                };
+                let mut peer = Turn::new([1, 3, 1, 1, 1], cutoff);
                 let (frame, ok) = peer.run("peer", None);
                 Ok::<_, ()>(peer.accept(frame.unwrap(), ok))
             })
@@ -419,8 +488,8 @@ fn main() {
     }
     // A frame can expire after the child exits but before delivery.
     let mut expired = Turn {
-        key: turn.key,
         deadline: Instant::now(),
+        ..turn
     };
     assert_eq!(expired.accept(fresh, success), None);
     assert_eq!(turn.accept(fresh, false), None);
