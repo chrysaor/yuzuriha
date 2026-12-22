@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { randomInt } from 'node:crypto';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { budget, modes, phases, trace, summarize } from './trace.mjs';
+
+const smoke = process.argv[2] === '--smoke';
+assert.ok(smoke || process.argv[2] === '--sample');
+const count = smoke ? 24 : 500;
+const interval = 2;
+const jobs = trace(count, interval);
+const path = name => fileURLToPath(new URL(name, import.meta.url));
+
+function sample(pid) {
+  if (smoke) return null;
+  const [time, rss] = execFileSync('/bin/ps', ['-o', 'time=', '-o', 'rss=', '-p', String(pid)],
+    { encoding: 'utf8', timeout: 2000 }).trim().split(/\s+/);
+  const cpu_s = time.split(':').reduce((n, v) => n * 60 + Number(v), 0);
+  assert.ok(Number.isFinite(cpu_s) && Number(rss) > 0);
+  return { cpu_s, rss_kib: Number(rss) };
+}
+
+async function trial(mode, row) {
+  const child = mode === 'node'
+    ? spawn(process.execPath, [path('node.mjs')])
+    : spawn(path('../../target/release/warm'), [mode]);
+  child.stderr.pipe(process.stderr);
+  const closed = once(child, 'close').catch(() => [null, 'spawn failed']);
+  child.stdin.on('error', () => child.kill('SIGKILL'));
+  const timer = setTimeout(() => child.kill('SIGKILL'), 15000);
+  try {
+    const lines = createInterface({ input: child.stdout });
+    const stream = lines[Symbol.asyncIterator]();
+    assert.equal((await stream.next()).value, 'ready');
+    child.stdin.write('999998 0 normal ' + (Date.now() + budget) + '\n');
+    assert.equal((await stream.next()).value, '999998 999999');
+    row.before = sample(child.pid);
+    const start = performance.now();
+    const wall = Date.now();
+    const receiving = (async () => {
+      for await (const line of stream) {
+        const end = performance.now() - start;
+        assert.match(line, /^\d+ (?:\d+|cancelled|deadline|rejected)$/);
+        const [id, result] = line.split(' ');
+        row.replies.push({ id: Number(id), result, end });
+        if (row.replies.length === jobs.length) {
+          row.after = sample(child.pid);
+          child.stdin.end();
+        }
+      }
+    })().catch(error => { child.kill('SIGKILL'); return error; });
+    for (const job of jobs) {
+      const due = start + job.scheduled;
+      for (;;) {
+        const remaining = due - performance.now();
+        if (remaining <= 0) break;
+        await sleep(remaining);
+      }
+      if (child.killed || child.exitCode !== null) break;
+      row.sent.push(performance.now() - start);
+      child.stdin.write([job.id, job.tenant, job.kind, wall + job.scheduled + budget].join(' ') + '\n');
+    }
+    const error = await receiving;
+    if (error) throw error;
+    assert.equal(row.sent.length, jobs.length);
+    assert.deepEqual(await closed, [0, null]);
+    row.total = summarize(jobs, row.replies);
+    row.elapsed_ms = Math.max(jobs.length * interval, row.replies.at(-1).end);
+    row.delivered_s = row.total.delivered * 1000 / row.elapsed_ms;
+    row.phases = {};
+    for (const phase of phases) {
+      row.phases[phase] = summarize(jobs.filter(j => j.phase === phase),
+        row.replies.filter(r => jobs[r.id].phase === phase));
+    }
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode === null) child.kill('SIGKILL');
+    await closed;
+  }
+}
+
+for (let round = 1; round <= (smoke ? 1 : 3); round++) {
+  const order = [...modes];
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  for (const mode of order) {
+    const row = { round, mode, count, interval, sent: [], replies: [] };
+    try {
+      await trial(mode, row);
+    } catch (error) {
+      row.failure = error.message;
+      process.exitCode = 1;
+    }
+    console.log(JSON.stringify(row));
+  }
+}

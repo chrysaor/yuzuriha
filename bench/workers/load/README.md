@@ -1,0 +1,99 @@
+# Open-loop worker comparison
+
+## Measurement plan frozen before sampling
+
+The primary measure for #31 is **correct results delivered before the
+scheduled deadline per second per allocated CPU core**, including drain
+time. Compare Yuzuriha separately with a work-conserving Tokio semaphore
+and a warm Node worker. Use paired rounds, randomize service order within
+each round, retain every failure and report per-phase results. No result
+may be counted twice. Reject a comparison with an incorrect value, identity
+mix-up, missing terminal outcome or unequal resource or security policy.
+
+For qualification use at least 20 paired rounds under equal enforced CPU
+and memory ceilings, fixed versions and an isolated load generator. Require
+successful delivery p99 below 100 ms in each phase and report rejections,
+expired calls and cancellations alongside throughput. For any 10× claim,
+require the lower endpoint of a 95% paired bootstrap interval on the median
+round ratio to reach 10 for both comparisons under the stated conditions.
+Do not drop zero-success rounds or make a claim with an undefined ratio.
+
+The local smoke and sample profiles are harness checks. No CPU or memory
+quota is imposed, so report wall throughput only. No speedup claim follows.
+
+## Local reproduction
+
+Run from the root on a POSIX host with Node 24, the pinned Rust toolchain
+and the default Cargo target directory. Sampling additionally requires
+`/bin/ps` to read CPU time and resident KiB for a child process.
+
+```sh
+make load-smoke
+make load-sample > local.jsonl
+node bench/workers/load/report.mjs < local.jsonl
+gzip -dc bench/workers/load/local.jsonl.gz | node bench/workers/load/report.mjs
+```
+
+Each service receives one warmup lookup and then a continuous stream
+over persistent stdin/stdout pipes. The driver schedules an arrival
+every 2 ms without waiting for a reply. Smoke uses 24 arrivals per phase
+and one round. Sample uses 500 per phase and three rounds. Each row
+records the round and service in actual execution order. It retains
+send offsets and all terminal replies in receive order. Reconstruct the
+schedule with [trace.mjs](trace.mjs). All offsets are milliseconds.
+
+- Normal alternates tenants. Skew sends 90% to tenant zero.
+- Stall suspends tenant zero lookups until their deadlines, except every
+  fourth such lookup is cancelled after 5 ms. Tenant one stays healthy.
+- Recovery immediately restores normal traffic without draining stalls.
+- Slow holds tenant zero slots for a simulated 30 ms acknowledgement
+  after the standard 10 ms lookup. This models slot retention only.
+
+All services let either tenant use any of eight slots and reject excess
+demand immediately. Admission queue age is zero by construction. Pipe
+buffers and generator delay count toward end-to-end latency. Each line
+carries a sequence, tenant index, scenario and scheduled Unix deadline.
+The server converts the remaining budget to a local timer. The driver
+uses a monotonic clock and counts every arrival at or beyond 100 ms as
+a deadline miss, including late rejections. The p99 uses nearest rank
+among timely successes. Verify all values against both sequence and
+tenant, including late values. A failure sets a nonzero exit status.
+
+The [Node service](node.mjs) forwards the pipe to one worker thread
+running the reviewed TypeScript lookup actor. The [Rust service](../../src/bin/warm.rs)
+runs equivalent native logic on one Tokio executor thread with either
+AdaptivePool or an owned semaphore permit. Both use synthetic lookups.
+This measures neither a reused Yuzuriha V8 isolate nor network I/O.
+The Node process includes the forwarding thread. The generator runs
+separately on the same host. CPU time is the difference between two
+process samples, subject to ps rounding. RSS is sampled before and
+after the trace, without a peak measurement. Identity checks detect
+wrong replies but cannot establish sandbox isolation.
+
+## Local observations
+
+Apple M3 Max, 14 logical cores, 36 GiB, Darwin 25.6.0 arm64, Node
+24.21.0, rustc 1.100.0, release build, bench/Cargo.lock. Base commit
+63aa33b plus this harness. Background load and power mode uncontrolled.
+The [pilot](pilot.jsonl.gz) emitted a negative timer warning when two
+clock reads straddled a scheduled arrival. The [repeat](local.jsonl.gz)
+uses one remaining-time calculation per wait. Each file includes all
+nine trials and 22,500 scheduled requests. No missing, duplicate or
+incorrect replies were observed. The plan was written locally before
+sampling and published alongside the data.
+
+Repeat results show the range and median of three rounds. Counts span
+7,500 arrivals per mode. Latency is the median of round p99 values.
+
+| Mode | Delivered/s min / median / max | p99 ms | Delivered | Deadline | Cancelled | Rejected |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| AdaptivePool | 396.05 / 399.33 / 409.51 | 42.94 | 6073 | 166 | 61 | 1200 |
+| Tokio | 390.89 / 409.57 / 412.02 | 43.40 | 6108 | 164 | 71 | 1157 |
+| Node | 373.41 / 379.08 / 383.62 | 42.62 | 5722 | 206 | 102 | 1470 |
+
+During stalls the healthy tenant received 183–215 of 250 offers per
+round with AdaptivePool, 152–234 with Tokio and 94–120 with Node.
+In recovery both tenants together received 484–498 of 500 with
+AdaptivePool. With no waiting queue, the adaptive policy cannot
+prioritize queued tenants. These results do not isolate scheduler cost
+or establish a general performance ranking.

@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+
+export const budget = 100;
+export const phases = ['normal', 'skew', 'stall', 'recovery', 'slow'];
+export const modes = ['adaptive', 'tokio', 'node'];
+
+export function trace(count, interval) {
+  return phases.flatMap((phase, p) => Array.from({ length: count }, (_, i) => {
+    const id = p * count + i;
+    const tenant = phase === 'skew' ? Number(i % 10 === 9) : i % 2;
+    let kind = 'normal';
+    if (phase === 'stall' && !tenant) kind = i % 8 === 2 ? 'cancel' : 'stall';
+    if (phase === 'slow' && !tenant) kind = 'slow';
+    return { id, tenant, phase, kind, scheduled: id * interval };
+  }));
+}
+
+export function summarize(jobs, replies) {
+  assert.equal(replies.length, jobs.length, 'incomplete trial');
+  const pending = new Map(jobs.map(j => [j.id, j]));
+  assert.equal(pending.size, jobs.length);
+  const counts = { delivered: 0, deadline: 0, cancelled: 0, rejected: 0 };
+  const times = [];
+  for (const { id, result, end } of replies) {
+    const job = pending.get(id);
+    assert.ok(job, 'duplicate or unknown reply');
+    pending.delete(id);
+    const elapsed = end - job.scheduled;
+    assert.ok(Number.isFinite(elapsed) && elapsed >= 0);
+    if (result === 'cancelled') assert.equal(job.kind, 'cancel');
+    else if (!['deadline', 'rejected'].includes(result)) {
+      assert.ok(['normal', 'slow'].includes(job.kind));
+      assert.equal(result, String(job.tenant * 1000000 + id + 1), 'wrong identity or value');
+    }
+    if (elapsed >= budget || result === 'deadline') counts.deadline++;
+    else if (result === 'rejected' || result === 'cancelled') counts[result]++;
+    else {
+      counts.delivered++;
+      times.push(elapsed);
+    }
+  }
+  times.sort((a, b) => a - b);
+  return { ...counts, p99_ms: times[Math.ceil(times.length * .99) - 1] ?? null };
+}

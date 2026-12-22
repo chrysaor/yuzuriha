@@ -1,6 +1,7 @@
 .PHONY: verify fmt clippy test doc shift loopback
 
 verify: fmt clippy test doc shift scheduler-smoke typescript-check
+	node bench/workers/load/check.mjs
 
 fmt:
 	cargo fmt --all --check
@@ -89,3 +90,9 @@ worker-smoke worker-sample:
 .PHONY: cgroup-check
 cgroup-check:
 	sh verification/cgroup.sh
+
+.PHONY: load-smoke load-sample
+load-smoke load-sample:
+	@node bench/workers/load/check.mjs
+	@cargo build --locked --release --manifest-path bench/Cargo.toml --bin warm
+	@node bench/workers/load/run.mjs $(if $(filter load-smoke,$@),--smoke,--sample)

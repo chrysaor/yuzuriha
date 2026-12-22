@@ -94,3 +94,10 @@ tiny fixtures. Double p99 rose slightly. These runs do not demonstrate a
 meaningful speedup. Preparation moves validation to registration and leaves
 thread startup, isolate creation, module loading and execution per turn.
 Compare only within this paired run. Host load changed between experiments.
+
+## Overlapping requests
+
+The [open-loop comparison](load/README.md) sends scheduled arrivals to
+long-lived Node and native Rust services. It includes stalled lookups,
+cancellation, recovery and delayed consumption. Run `make load-smoke`
+to check all three modes without collecting resource samples.
