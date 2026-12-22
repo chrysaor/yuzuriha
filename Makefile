@@ -67,8 +67,13 @@ check-engine-deps check-broker-deps:
 	@cargo tree --manifest-path $(manifest) --locked -i paste --depth 0 --prefix none | grep -Fx 'paste v1.0.15 (proc-macro)'
 	cargo deny --locked --manifest-path $(manifest) --config engine/deny.toml check
 
-.PHONY: broker-check
-broker-check:
+.PHONY: broker-check broker-node-check broker-rust-check
+broker-check: broker-rust-check broker-node-check
+
+broker-node-check:
+	node --test bench/broker/tests/node.mjs
+
+broker-rust-check:
 	cargo fmt --manifest-path bench/broker/Cargo.toml --check
 	cargo clippy --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked --all-targets -- -D warnings
 	cargo test --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked -- --show-output
