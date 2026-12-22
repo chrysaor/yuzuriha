@@ -1,0 +1,21 @@
+diff --git a/src/adaptive.rs b/src/adaptive.rs
+index 06fd0dc..2e66020 100644
+--- a/src/adaptive.rs
++++ b/src/adaptive.rs
+@@ -353,4 +353,5 @@ impl State {
+-        self.active < self.limit
+-            && a.used < a.limit(now)
+-            && self.upstream_used[u] < self.upstream_limits[u]
+-            && a.by_route[u] < a.cfg.routes[u]
++        self.active < self.limit && a.used < a.limit(now) && self.route_available(a, u)
++    }
++
++    fn route_available(&self, a: &Account, u: usize) -> bool {
++        self.upstream_used[u] < self.upstream_limits[u] && a.by_route[u] < a.cfg.routes[u]
+@@ -392,0 +394,3 @@ impl State {
++        // Dispatch has already checked global capacity. The lock and this
++        // scan's timestamp keep the tenant limit stable across its queue.
++        debug_assert!(self.active < self.limit);
+@@ -406 +410 @@ impl State {
+-                .position(|w| w.deadline > now && self.can_run(t, w.upstream, now));
++                .position(|w| w.deadline > now && self.route_available(a, w.upstream));

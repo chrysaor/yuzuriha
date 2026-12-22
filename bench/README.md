@@ -109,3 +109,6 @@ successful return, exact accounting and complete recovery of reservations.
 See the [first local baseline and qualification criteria](results/e50f325/README.md).
 
 See [reviewed worker measurements](workers/README.md) for the separate TypeScript lifecycle comparison.
+
+See the [scheduler comparison and decision](results/113f573/README.md)
+for matched queue scans, cancellation, allocations and handoff.
