@@ -4,6 +4,29 @@ Describe the use case and the smallest example that demonstrates it.
 For a bug, add a regression test. For changes to scheduling, explain what
 happens on overload, cancellation, timeout and completion.
 
+## Issue workflow
+
+Use the native **Status** on each [GitHub issue](https://github.com/chrysaor/yuzuriha/issues).
+Keep one issue **In progress** at a time.
+
+1. Leave unstarted work in **Backlog**. Check dependencies and acceptance
+   criteria before selecting an issue.
+2. Assign the active issue to `chrysaor` and set **In progress** before
+   editing. Verify the issue's status and assignee directly. Keep it active
+   through implementation and CI. If work must pause, record the blocker
+   and return the issue to **Backlog** before switching.
+3. Run `make verify` and the relevant checks. Use `Refs #N` in commits
+   to keep the issue open through CI.
+4. Once the default branch contains the change, check CI for that commit
+   and review the acceptance criteria. Set **Done** and confirm that the
+   issue is closed as completed. Leave incomplete work open.
+
+For API updates, resolve the repository's `planningStatuses`, use
+`setIssueStatus` and read back `Issue.status`, `state` and `assignees`.
+Mirror active and completed states on any linked Yuzuriha project.
+A label or board update alone does not update the issue reliably.
+Report any mismatch or missing permission.
+
 ## AI assistance
 
 OpenAI Codex is the only AI coding assistant accepted for contributions.

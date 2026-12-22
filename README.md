@@ -1,8 +1,10 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/425011b5c9743f1cb89ec99ee985a70d8439b330/docs/assets/illustrations/yuzuriha-girl-256.jpg" width="128" height="128" alt="Yuzuriha carrying a glowing cube"><img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/425011b5c9743f1cb89ec99ee985a70d8439b330/docs/assets/illustrations/yuzuriha-squirrel-256.jpg" width="128" height="128" alt="Her squirrel companion carrying a matching cube">
+  <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/425011b5c9743f1cb89ec99ee985a70d8439b330/docs/assets/illustrations/yuzuriha-squirrel-256.jpg" width="128" height="128" alt="A squirrel carrying a glowing cube">
 </p>
 
-<h1 align="center">Yuzuriha</h1>
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/0680d380b6055d5c590b055de05017116ac9d6e5/docs/assets/wordmark/yuzuriha.svg" width="273" alt="Yuzuriha">
+</h1>
 
 <p align="center"><strong>Share outbound concurrency across tenants in a Tokio service.</strong></p>
 
@@ -34,10 +36,10 @@ signals, so you can reproduce the handoff without a network.
 
 ## Choose a policy
 
-| | Use | When capacity runs out |
+| Policy | Use | When capacity runs out |
 | --- | --- | --- |
-| <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/b0869318b761f2cd1d19cfbe17a38b102962ad21/docs/assets/icons/128px/02-run.jpg" width="48" height="48" alt=""> | **Fixed** · `Pool` and one `Lane` per dependency | Reject immediately at either limit. |
-| <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/b0869318b761f2cd1d19cfbe17a38b102962ad21/docs/assets/icons/128px/04-adaptive-pooling.jpg" width="48" height="48" alt=""> | **Shared** · `AdaptivePool` | Wait up to the tenant's queue bound, then reject. Zero disables waiting. |
+| **Fixed** | `Pool` and one `Lane` per dependency | Reject immediately at either limit. |
+| **Shared** | `AdaptivePool` | Wait up to the tenant's queue bound, then reject. Zero disables waiting. |
 
 Create one pool and clone it across workers. Each new pool has an independent
 budget. Use `Pool::try_new` and `try_lane` for limits read from configuration.
@@ -108,11 +110,9 @@ for a worked memory and deadline budget.
 
 ## Operating contract
 
-| | What the host must do |
-| --- | --- |
-| <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/b0869318b761f2cd1d19cfbe17a38b102962ad21/docs/assets/icons/128px/09-tenant-isolation.jpg" width="48" height="48" alt=""> | **Authenticate first.** Resolve indices from trusted policy. Bound payload bytes separately and restrict access to snapshots. |
-| <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/b0869318b761f2cd1d19cfbe17a38b102962ad21/docs/assets/icons/128px/05-queue.jpg" width="48" height="48" alt=""> | **Drive or drop each future.** An unpolled future can hold a slot or queue entry. Abort and join spawned work to cancel it. |
-| <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/b0869318b761f2cd1d19cfbe17a38b102962ad21/docs/assets/icons/128px/07-timeout.jpg" width="48" height="48" alt=""> | **Use one deadline.** Waiting and execution share a cooperative timeout. A remote write may already have succeeded. |
+- **Authenticate first.** Resolve indices from trusted policy. Bound payload bytes separately and restrict access to snapshots.
+- **Drive or drop each future.** An unpolled future can hold a slot or queue entry. Abort and join spawned work to cancel it.
+- **Use one deadline.** Waiting and execution share a cooperative timeout. A remote write may already have succeeded.
 
 A base is a priority under contention. A saturated route can delay a tenant
 indefinitely. The core controls concurrent calls within one pool. Rate limits,
