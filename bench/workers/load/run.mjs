@@ -6,10 +6,11 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { checkSamples, budget, modes, phases, trace, summarize } from './trace.mjs';
+import { profile, checkSamples, budget, modes, phases, trace, summarize } from './trace.mjs';
 
 const smoke = process.argv[2] === '--smoke';
-const comparison = process.argv[2] === '--policy';
+const { selected, service } = profile(process.argv[2]);
+const comparison = selected !== undefined;
 const protection = comparison || process.argv[2] === '--protection';
 assert.ok(smoke || protection || process.argv[2] === '--sample');
 const count = smoke ? 24 : 500;
@@ -36,7 +37,8 @@ async function resident(pid, start) {
 }
 
 async function trial(mode, row) {
-  const flags = row.policy === 'dynamic' ? ['--dynamic'] : row.guard ? ['--fixed'] : [];
+  const queued = ['queued', 'burst'].includes(row.policy);
+  const flags = queued || row.policy === 'dynamic' ? ['--' + row.policy] : row.guard ? ['--fixed'] : [];
   const child = mode === 'node'
     ? spawn(process.execPath, [path('node.mjs'), ...flags])
     : spawn(path('../../target/release/warm'), [mode, ...flags]);
@@ -49,7 +51,7 @@ async function trial(mode, row) {
     const stream = lines[Symbol.asyncIterator]();
     assert.equal((await stream.next()).value, 'ready');
     child.stdin.write('999998 0 normal ' + (Date.now() + budget) + '\n');
-    assert.equal((await stream.next()).value, '999998 999999');
+    assert.match((await stream.next()).value, queued ? /^999998 999999 \d+$/ : /^999998 999999$/);
     row.before = sample(child.pid);
     const start = performance.now();
     const wall = Date.now();
@@ -57,9 +59,13 @@ async function trial(mode, row) {
     const receiving = (async () => {
       for await (const line of stream) {
         const end = performance.now() - start;
-        assert.match(line, /^\d+ (?:\d+|cancelled|deadline|rejected)$/);
-        const [id, result] = line.split(' ');
-        row.replies.push({ id: Number(id), result, end });
+        const fields = line.split(' ');
+        assert.equal(fields.length, queued ? 3 : 2);
+        const [id, result, wait] = fields;
+        assert.match(id, /^\d+$/);
+        assert.match(result, /^(?:\d+|cancelled|deadline|rejected)$/);
+        if (queued) assert.match(wait, /^\d+$/);
+        row.replies.push({ id: Number(id), result, end, wait_us: queued ? Number(wait) : undefined });
         if (row.replies.length === jobs.length) {
           row.after = sample(child.pid);
           child.stdin.end();
@@ -105,7 +111,7 @@ async function trial(mode, row) {
 
 for (let round = 1; round <= (smoke ? 1 : 3); round++) {
   const order = comparison
-    ? ['shared', 'fixed', 'dynamic'].map(policy => ({ mode: 'adaptive', policy, guard: policy === 'fixed' }))
+    ? selected.map(policy => ({ mode: service, policy, guard: policy === 'fixed' }))
     : modes.flatMap(mode => (protection ? [false, true] : [false]).map(guard => ({ mode, guard })));
   for (let i = order.length - 1; i > 0; i--) {
     const j = randomInt(i + 1);

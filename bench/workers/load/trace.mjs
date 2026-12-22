@@ -53,3 +53,14 @@ export function checkSamples(samples) {
     assert.ok(point.begin >= start && point.begin <= point.end && point.end < start + 250);
   }
 }
+
+export function profile(flag) {
+  switch (flag) {
+    case '--node-burst': return { service: 'node', selected: ['dynamic', 'queued', 'burst'] };
+    case '--node-queue': return { service: 'node', selected: ['dynamic', 'queued'] };
+    case '--node-policy': return { service: 'node', selected: ['shared', 'fixed', 'dynamic'] };
+    case '--policy': return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'] };
+    case '--sample': case '--protection': case '--smoke': case undefined: return {};
+    default: throw Error('unknown measurement profile');
+  }
+}

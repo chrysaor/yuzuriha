@@ -194,3 +194,73 @@ stalls in this trace. Fixed delivered more peer requests during slow
 consumption. The 20 ms threshold cannot reserve capacity in advance.
 Choose a fixed maximum if a peer needs headroom from the first arrival.
 No deadline, fairness or speedup guarantee follows from three rounds.
+
+## Node worker target
+
+Use the same 8 execution slots, 2 ms arrival spacing, 10 ms synthetic
+lookup, 100 ms scheduled deadline and 20 ms dynamic threshold as above.
+Check both the busy tenant during skew (450 per round) and the healthy
+tenant during stalls (250 per round). Require every scheduled arrival
+in each group to deliver its correct value before the original deadline.
+No retries. Retain all phases, including misses outside these groups.
+
+```sh
+make load-node-policy > node-policy.jsonl
+node bench/workers/load/report.mjs --node-policy < node-policy.jsonl
+make load-node-queue > node-queue.jsonl
+node bench/workers/load/report.mjs --node-queue < node-queue.jsonl
+```
+
+The first profile compares shared, fixed and dynamic admission with
+immediate rejection. The second pairs dynamic admission with and without
+an optional [waiting queue](admission.mjs). It allows 24 waiters per
+tenant on top of the shared active slots. At each release or arrival
+the oldest eligible job goes first. Skip a capped tenant, expire waiting
+jobs against their original deadline and reject overflow. The queued
+worker reports admission wait in microseconds including expired waits.
+The admission policy reads tenant, age and occupancy, never the phase.
+This changes buffering, so keep the comparison separate from the
+zero-queue Rust measurements.
+
+A third profile compares both of those options with a short queue.
+Run `make load-node-burst > node-burst.jsonl`, then
+`node bench/workers/load/report.mjs --node-burst < node-burst.jsonl`.
+The short queue uses the same capacity but stops granting after
+20 ms of waiting. It reports overload if time remains on the request
+and deadline otherwise. Timer delivery can lag the cutoff. The job's
+original 100 ms deadline includes all waiting and delivery time.
+Each report prints the numerator and denominator for each target.
+
+### Node results
+
+Base commit 2a3dfa3 plus these Node changes, same M3 Max host, Node
+24.21.0 and uncontrolled background load as above. Across 60,000
+scheduled arrivals, all service replies passed the identity and
+accounting checks. Each row covers three rounds. The p99 column is the
+median of the three successful delivery p99 values across all phases.
+
+| Trace | Policy | Skew / 1,350 | Healthy peer during stalls / 750 | All phases / 7,500 | p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [Policy](node-policy.jsonl.gz) | Shared | 1,350 | 328 | 5,735 | 42.63 |
+| Policy | Fixed | 988 | 750 | 5,881 | 42.20 |
+| Policy | Dynamic | 1,326 | 745 | 6,225 | 42.37 |
+| [Queue](node-queue.jsonl.gz) | Dynamic | 1,345 | 746 | 6,263 | 42.18 |
+| Queue | Dynamic with queue | 1,350 | 750 | 6,078 | 85.27 |
+| [Burst](node-burst.jsonl.gz) | Dynamic | 1,350 | 748 | 6,254 | 42.26 |
+| Burst | Dynamic with queue | 1,350 | 750 | 6,078 | 85.25 |
+| Burst | Dynamic with short queue | 1,350 | 748 | 6,328 | 59.20 |
+
+The full queue met both targets in six rounds. Successful response
+latency rose and fewer requests completed across all phases. In the
+burst trace, the slow consumer's tenant delivered 78 of 750 with the
+full queue and 424 with the short queue. Both target groups exclude
+that tenant during slow consumption. These are fixture observations,
+not a general availability guarantee.
+
+Recompute the archived reports from the root with Node 24.
+
+```sh
+for profile in node-policy node-queue node-burst; do
+  gzip -dc "bench/workers/load/$profile.jsonl.gz" | node bench/workers/load/report.mjs "--$profile"
+done
+```

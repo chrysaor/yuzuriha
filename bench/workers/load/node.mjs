@@ -1,23 +1,31 @@
+import { Admission, Waiting } from './admission.mjs';
 import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Worker, isMainThread, workerData } from 'node:worker_threads';
 
 if (isMainThread) {
+  const flag = process.argv[2];
+  assert.ok([undefined, '--guard', '--fixed', '--dynamic', '--queued', '--burst'].includes(flag));
+  const queued = flag === '--queued' || flag === '--burst';
+  const policy = queued || flag === '--dynamic' ? 'dynamic' : flag ? 'fixed' : 'shared';
   const worker = new Worker(new URL(import.meta.url), {
-    stdin: true, stdout: true, workerData: { guard: process.argv.includes('--guard') || process.argv.includes('--fixed') },
+    stdin: true, stdout: true, workerData: { policy, queued, waitLimit: flag === '--burst' ? 20 : 100 },
   });
   process.stdin.pipe(worker.stdin);
   worker.stdout.pipe(process.stdout);
   worker.once('exit', code => { process.exitCode = code; });
 } else {
   const { default: actor } = await import('../../../typescript/examples/lookup.ts');
-  let active = 0;
-  let first = 0;
-  async function run(id, tenant, kind, remaining) {
+  const slots = new Admission(workerData.policy);
+  async function run(id, tenant, kind, until, release) {
+    const remaining = until - performance.now();
+    if (remaining <= 0) {
+      release();
+      return 'deadline';
+    }
     const controller = new AbortController();
     const { signal } = controller;
-    const until = performance.now() + remaining;
     const cancel = kind === 'cancel' && remaining > 5;
     const timer = setTimeout(() => controller.abort(), cancel ? 5 : remaining);
     const key = String(tenant * 1000000 + id);
@@ -37,23 +45,55 @@ if (isMainThread) {
       return cancel && performance.now() < until ? 'cancelled' : 'deadline';
     } finally {
       clearTimeout(timer);
-      if (tenant === 0) first--;
-      active--;
+      release();
     }
+  }
+
+  const waiting = new Waiting();
+  function reply(id, result, wait) {
+    if (workerData.queued) console.log(id, result, Math.round(wait * 1000));
+    else console.log(id, result);
+  }
+  function drain() {
+    waiting.drain(slots, performance.now(), dispatch);
+  }
+  function dispatch(job, release, now) {
+    clearTimeout(job.timer);
+    const { id, tenant, kind, start, until } = job;
+    const wait = now - start;
+    if (!release) return reply(id, now >= until ? 'deadline' : 'rejected', wait);
+    run(id, tenant, kind, until, release).then(result => {
+      reply(id, result, wait);
+      if (workerData.queued) drain();
+    });
   }
 
   const lines = createInterface({ input: process.stdin });
   lines.on('line', line => {
-    const [id, tenant, kind, due] = line.split(' ');
+    const [id, owner, kind, due] = line.split(' ');
+    const tenant = Number(owner);
+    assert.ok(tenant === 0 || tenant === 1);
+    const start = performance.now();
     const remaining = Math.min(100, Number(due) - Date.now());
-    if (remaining <= 0) console.log(id, 'deadline');
-    else if (active >= 8 || (workerData.guard && tenant === '0' && first >= 4)) console.log(id, 'rejected');
-    else {
-      if (tenant === '0') first++;
-      active++;
-      run(Number(id), Number(tenant), kind, remaining).then(result => console.log(id, result));
+    if (remaining <= 0) return reply(id, 'deadline', 0);
+    const job = { id: Number(id), tenant, kind, start, until: start + remaining };
+    if (workerData.queued) {
+      drain();
+      const now = performance.now();
+      if (now >= job.until) return reply(id, 'deadline', now - start);
+      const release = slots.acquire(tenant, now);
+      if (release) return dispatch(job, release, now);
+      job.waitUntil = Math.min(job.until, start + workerData.waitLimit);
+      if (now >= job.waitUntil) return reply(id, 'rejected', now - start);
+      if (!waiting.add(job)) return reply(id, 'rejected', 0);
+      // Round up so an early timer cannot strand an expired waiter.
+      job.timer = setTimeout(drain, Math.ceil(job.waitUntil - now) + 1);
+    } else {
+      const release = slots.acquire(tenant, start);
+      if (!release) return reply(id, 'rejected', 0);
+      dispatch(job, release, start);
     }
   });
-  lines.on('close', () => assert.deepEqual([active, first], [0, 0]));
+  lines.on('close', () => assert.deepEqual([slots.active, waiting.length], [0, 0]));
   console.log('ready');
 }
