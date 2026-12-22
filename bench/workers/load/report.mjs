@@ -82,6 +82,18 @@ for (const { name, group } of groups) {
       console.log(name, phase, 'target p99 ms by round',
         byTenant[tenant].map(r => r.p99_ms?.toFixed(2) ?? 'none').join('/'));
     }
+    if (usesQueue(name) && (phase === 'recovery' || phase === 'slow')) {
+      const tenant = Number(phase === 'slow');
+      const waits = group.map(row => {
+        const sorted = row.replies
+          .filter(({ id }) => jobs[id].phase === phase && jobs[id].tenant === tenant)
+          .map(r => r.wait_us).sort((a, b) => a - b);
+        return sorted[Math.ceil(.99 * sorted.length) - 1];
+      });
+      console.log(name, phase, 'tenant', tenant, 'p99 admission wait us by round', waits.join('/'));
+      console.log(name, phase, 'tenant', tenant, 'deadlines by round',
+        byTenant[tenant].map(r => r.deadline).join('/'));
+    }
     if (protection) {
       const offset = phases.indexOf(phase) * 4;
       const rss = group.map(row =>

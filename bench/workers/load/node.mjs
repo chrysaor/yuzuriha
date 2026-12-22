@@ -10,12 +10,12 @@ if (isMainThread) {
   const queued = flag?.startsWith('--') === true && usesQueue(flag.slice(2));
   assert.ok(queued || [undefined, '--guard', '--fixed', '--dynamic'].includes(flag));
   const policy = queued || flag === '--dynamic' ? 'dynamic' : flag ? 'fixed' : 'shared';
-  const reserve = flag === '--reserved';
-  const recover = reserve || flag === '--recovery';
+  const recoveryLimit = flag === '--five' ? 5 : flag === '--reserved' ? 4 : 0;
+  const recover = recoveryLimit > 0 || flag === '--recovery';
   const worker = new Worker(new URL(import.meta.url), {
     stdin: true, stdout: true,
     workerData: {
-      policy, queued, recover, reserve, pressure: flag === '--pressure' || recover,
+      policy, queued, recover, recoveryLimit, pressure: flag === '--pressure' || recover,
       waitLimit: flag === '--burst' ? 20 : 100,
     },
   });

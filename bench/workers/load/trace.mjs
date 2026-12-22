@@ -54,10 +54,11 @@ export function checkSamples(samples) {
   }
 }
 
-export const usesQueue = policy => ['queued', 'burst', 'pressure', 'recovery', 'reserved'].includes(policy);
+export const usesQueue = policy => ['queued', 'burst', 'pressure', 'recovery', 'reserved', 'five'].includes(policy);
 
 export function profile(flag) {
   switch (flag) {
+    case '--node-five': return { service: 'node', selected: ['reserved', 'five'] };
     case '--node-reserved': return { service: 'node', selected: ['pressure', 'reserved'] };
     case '--node-recovery': return { service: 'node', selected: ['pressure', 'recovery'] };
     case '--node-pressure': return { service: 'node', selected: ['queued', 'burst', 'pressure'] };

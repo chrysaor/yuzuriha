@@ -5,12 +5,13 @@ export class Admission {
   #active = 0;
 
   #recover;
-  #reserve;
+  #recoveryLimit;
   #window = null;
 
-  constructor(policy, { recover = false, reserve = false } = {}) {
-    this.#reserve = reserve;
-    this.#recover = recover;
+  constructor(policy, { recover = false, recoveryLimit = 0 } = {}) {
+    if (![0, 4, 5].includes(recoveryLimit)) throw Error('unknown recovery limit');
+    this.#recoveryLimit = recoveryLimit;
+    this.#recover = recover || recoveryLimit > 0;
     if (!['shared', 'fixed', 'dynamic'].includes(policy)) throw Error('unknown policy');
     this.#policy = policy;
   }
@@ -31,7 +32,10 @@ export class Admission {
   acquire(tenant, now) {
     if (this.#active >= 8) return null;
     if (tenant === 0 && this.#first.size >= 4) {
-      if (this.#policy === 'fixed' || (this.#reserve && this.#window) || this.#slow(now)) return null;
+      if (this.#policy === 'fixed') return null;
+      if (this.#window && this.#recoveryLimit) {
+        if (this.#first.size >= this.#recoveryLimit) return null;
+      } else if (this.#slow(now)) return null;
     }
     // Unique even when multiple grants share a timestamp.
     const grant = { start: now };

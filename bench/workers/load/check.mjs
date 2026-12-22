@@ -133,7 +133,7 @@ assert.equal(recovering.active, 0);
 
 // Replacing an expired grant must not allow a fresh burst to consume
 // the peer's slots before a successful probe.
-const protectedSlots = new Admission('dynamic', { recover: true, reserve: true });
+const protectedSlots = new Admission('dynamic', { recoveryLimit: 4 });
 protectedSlots.acquire(0, 0)('deadline');
 const probes = Array.from({ length: 4 }, () => protectedSlots.acquire(0, 1));
 assert.equal(protectedSlots.acquire(0, 2), null);
@@ -144,3 +144,22 @@ probes.pop()('delivered');
 probes.push(protectedSlots.acquire(0, 5), protectedSlots.acquire(0, 5));
 probes.forEach(release => release());
 assert.equal(protectedSlots.active, 0);
+
+// A three-slot peer reserve permits exactly one more recovery grant.
+// The normal age cap still applies outside recovery.
+assert.throws(() => new Admission('dynamic', { recoveryLimit: 9 }), /unknown recovery limit/);
+const flexible = new Admission('dynamic', { recoveryLimit: 5 });
+const initial = Array.from({ length: 4 }, () => flexible.acquire(0, 0));
+assert.equal(flexible.acquire(0, 20), null);
+initial.pop()('deadline');
+initial.push(flexible.acquire(0, 21), flexible.acquire(0, 21));
+assert.equal(typeof initial.at(-1), 'function');
+assert.equal(flexible.acquire(0, 22), null);
+const protectedPeer = Array.from({ length: 3 }, () => flexible.acquire(1, 23));
+assert.equal(flexible.active, 8);
+assert.equal(flexible.acquire(1, 24), null);
+protectedPeer.forEach(release => release('delivered'));
+initial.pop()('delivered');
+assert.equal(flexible.acquire(0, 25), null);
+initial.forEach(release => release());
+assert.equal(flexible.active, 0);

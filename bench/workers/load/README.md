@@ -378,3 +378,47 @@ Waiting longer also shifted many rejections to deadline misses and
 cancellations. The Node fixture keeps both options explicit. These
 short trials do not establish that the deadline will hold under sustained
 load or justify changing Rust defaults.
+
+## Recovery concurrency experiment
+
+Compare the four-slot recovery cap (`reserved`) with five slots (`five`)
+in two batches of three randomized paired rounds. Keep the eight-slot
+pool, 24 waiters per tenant, FIFO order, 100 ms deadline and trace
+unchanged. Only the dynamic tenant's recovery cap changes. Existing
+grants finish normally. After recovery the usual age cap applies.
+
+Require all 1,350 skew, 750 healthy peer stall and 750 recovery targets
+per batch. Compare median round p99 for timely responses and recovering
+tenant p99 against the paired baseline. Check peer stall p99 below
+20 ms every round and report failures and all terminal counts.
+
+```sh
+make load-node-five > five.jsonl
+node bench/workers/load/report.mjs --node-five < five.jsonl
+for file in node-five node-five-repeat; do
+  gzip -dc "bench/workers/load/$file.jsonl.gz" | node bench/workers/load/report.mjs --node-five
+done
+```
+
+The [first batch](node-five.jsonl.gz) and [repeat](node-five-repeat.jsonl.gz)
+used the changes on top of `a999445` on macOS arm64 (Apple M3 Max, 14
+cores, 36 GiB, Node 24.21.0) without CPU or memory quotas. Each row covers
+7,500 requests. Times are in ms. Overall is the median round p99 of
+timely responses. Recovery and stall peer show round p99 ranges for the
+respective target tenant.
+
+| Batch | Cap | Overall | Recovery | Stall peer | Delivered | Deadline | Cancelled | Rejected |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 4 | 70.73 | 89.59–90.72 | 12.82–15.63 | 6334 | 564 | 176 | 426 |
+| First | 5 | 60.81 | 84.02–84.75 | 13.61–15.58 | 6344 | 568 | 176 | 412 |
+| Repeat | 4 | 63.27 | 89.77–90.46 | 13.08–14.27 | 6379 | 519 | 177 | 425 |
+| Repeat | 5 | 48.68 | 84.60–86.18 | 13.20–13.79 | 6363 | 519 | 175 | 443 |
+
+Both caps met all three delivery targets in every round. Recovery queue
+wait p99 fell from 78.15–78.83 to 71.95–74.33 ms. Five slots leave less
+room for peers. In the separate slow-consumer phase, the first five-slot
+round recorded 15 peer deadline misses and a peer queue wait p99 of
+110.15 ms. Timers can run late. No other round recorded peer misses in
+that phase. The data cannot establish the cause. Overall timely delivery
+was 12,707/15,000 with five slots and 12,713/15,000 with four. Keep the
+five-slot option experimental pending longer runs with isolated resources.
