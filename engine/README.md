@@ -178,6 +178,24 @@ and can miss transient allocations, compressed or swapped memory and
 descendants. This test cannot establish an allocation cap or replace an
 OS memory limit. It leaves ordinary engine calls unchanged.
 
+## Linux address-space experiment
+
+The [Linux child](tests/supervisor/address_space.rs) starts with the
+same process CPU limits as the busy-loop test and the disposable heap
+guard. A host lookup reads VmSize from /proc/self/status and sets both
+[RLIMIT_AS](https://man7.org/linux/man-pages/man2/getrlimit.2.html)
+limits to that value plus 64 MiB. The host verifies both limits before
+returning to the reviewed actor. The actor then requests a 256 MiB
+Uint8Array. The test requires a caught RangeError and a specific exit
+status. A crash, timeout or successful allocation fails the check.
+The supervisor reaps the child and checks the pool before a fresh
+1 MiB case under the same policy returns 42.
+
+This bounds new virtual mappings after the checkpoint. Existing reservations
+can still become resident. Startup, earlier allocations, descendants and
+aggregate tenant memory need separate controls. The limit does not count
+live ArrayBuffer bytes. Never apply it to a shared application process.
+
 ## Worker recovery
 
 The [supervisor test](tests/supervisor.rs) deliberately blocks a native
@@ -196,6 +214,15 @@ After the blocked lookup signals entry, the other tenant must return 42
 while the first tenant's next job stays queued. Reaping the child frees
 the slot for that job. The test also covers failed exits with partial and
 complete replies and checks the parent pool returns to its initial state.
+
+The [launch budget test](tests/supervisor/launch.rs) counts attempts
+before spawning a disposable worker. Each of two tenants gets at most
+two launches in a rolling 60-second window. Two crashes exhaust one
+tenant's budget. Its third request loses the turn before launch, while
+the peer still returns 42. A separate clock-driven check covers the
+exact expiry boundary. Each attempt uses a fresh turn. No failed
+operation is retried. This supervisor-local budget resets on supervisor
+restart and is specific to the test.
 
 The lost-acknowledgement case records a synthetic write on a separate
 pipe and exits before sending a result. The supervisor allows one launch

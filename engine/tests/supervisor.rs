@@ -99,10 +99,14 @@ fn heap_pressure(prepared: bool) {
 #[path = "supervisor/resident.rs"]
 mod resident;
 
+#[cfg(target_os = "linux")]
+#[path = "supervisor/address_space.rs"]
+mod address_space;
+
 fn worker_command(role: &str) -> Command {
     let exe = std::env::current_exe().unwrap();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if matches!(role, "cpu" | "healthy") {
+    if matches!(role, "cpu" | "healthy" | "as-large" | "as-small") {
         // Install limits only in the disposable process. exec preserves its
         // PID so the parent observes the worker signal and owns the reap.
         let mut command = Command::new("/bin/sh");
@@ -229,6 +233,13 @@ impl Turn {
                 "expected CPU limit before wall cutoff"
             );
         }
+        if role == "as-large" {
+            assert_eq!(
+                status.code(),
+                Some(24),
+                "expected allocation rejection before wall cutoff"
+            );
+        }
         if role == "lost-ack" {
             assert_eq!(status.code(), Some(19));
         }
@@ -299,6 +310,9 @@ fn lost_ack(pool: &AdaptivePool, rt: &tokio::runtime::Runtime) {
 #[path = "supervisor/restart.rs"]
 mod restart;
 
+#[path = "supervisor/launch.rs"]
+mod launch;
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -310,6 +324,8 @@ fn main() {
             role @ ("parent-first" | "parent-restart" | "parent-peer" | "parent-before"
             | "parent-next" | "parent-race"),
         ) => restart::parent(role),
+        #[cfg(target_os = "linux")]
+        Some(role @ ("as-large" | "as-small")) => return address_space::child(role),
         Some("heap") => return heap_pressure(false),
         Some("prepared-heap") => return heap_pressure(true),
         Some(role @ ("blocked" | "cpu" | "lost-ack")) => return interrupted_lookup(role),
@@ -375,6 +391,9 @@ fn main() {
 
     #[cfg(unix)]
     restart::check();
+    launch::check(&pool, &rt);
+    #[cfg(target_os = "linux")]
+    address_space::check(&pool, &rt);
     lost_ack(&pool, &rt);
 
     // These children exit successfully. None may complete tenant zero's turn.
