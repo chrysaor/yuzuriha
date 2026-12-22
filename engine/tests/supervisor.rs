@@ -8,7 +8,7 @@ use std::{
 };
 use yuzuriha::{AdaptivePool, Tenant};
 use yuzuriha_engine::{
-    Error, Lookup, Trust, WORKER_HEAP_BYTES, execute_until, execute_with_heap_guard,
+    Error, Lookup, PreparedActor, Trust, WORKER_HEAP_BYTES, execute_until, execute_with_heap_guard,
 };
 
 // Worker generation, actor generation, turn, operation, candidate value.
@@ -53,7 +53,7 @@ fn stalled_lookup(cpu: bool) {
     panic!("stalled turn returned before parent termination");
 }
 
-fn heap_pressure() {
+fn heap_pressure(prepared: bool) {
     // Finite even without the guard. Keep ordinary JS arrays reachable.
     let source = r#"export default async function run(ctx) {
         await ctx.tools.lookup('demo');
@@ -74,7 +74,13 @@ fn heap_pressure() {
         emit([5, 1, 1, 1, 99]);
         Ok(99)
     });
-    let result = execute_with_heap_guard(Trust::Reviewed, source, "null", Some(grant), deadline);
+    let result = if prepared {
+        PreparedActor::prepare(Trust::Reviewed, source)
+            .unwrap()
+            .execute_with_heap_guard(Trust::Reviewed, "null", Some(grant), deadline)
+    } else {
+        execute_with_heap_guard(Trust::Reviewed, source, "null", Some(grant), deadline)
+    };
     assert_eq!(result, Err(Error::HeapLimit));
     std::process::exit(18);
 }
@@ -174,7 +180,7 @@ impl Turn {
                 "expected CPU limit before wall cutoff"
             );
         }
-        if role == "heap" {
+        if matches!(role, "heap" | "prepared-heap") {
             assert_eq!(
                 status.code(),
                 Some(18),
@@ -200,7 +206,8 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Some(role @ ("rss-small" | "rss-large")) => return resident::child(role),
-        Some("heap") => return heap_pressure(),
+        Some("heap") => return heap_pressure(false),
+        Some("prepared-heap") => return heap_pressure(true),
         Some("blocked") => return stalled_lookup(false),
         Some("cpu") => return stalled_lookup(true),
         Some("truncated") => {
@@ -287,22 +294,23 @@ fn main() {
         );
     }
 
-    let mut heap = Turn {
-        key: Some([5, 1, 1, 1]),
-        deadline: Instant::now() + Duration::from_secs(8),
-    };
-    let job = pool
-        .try_start(0, 0, budget(), || async {
-            Ok::<_, ()>(heap.run("heap", None))
-        })
-        .unwrap();
-    let (candidate, ok) = rt.block_on(job).unwrap();
-    assert_eq!(candidate, Some([5, 1, 1, 1, 99]));
-    assert!(!ok);
-    assert_eq!(heap.key, None);
-    assert_eq!(heap.accept(candidate.unwrap(), true), None);
-    assert_eq!(pool.snapshot(), empty);
-
+    for role in ["heap", "prepared-heap"] {
+        let mut heap = Turn {
+            key: Some([5, 1, 1, 1]),
+            deadline: Instant::now() + Duration::from_secs(8),
+        };
+        let job = pool
+            .try_start(0, 0, budget(), || async {
+                Ok::<_, ()>(heap.run(role, None))
+            })
+            .unwrap();
+        let (candidate, ok) = rt.block_on(job).unwrap();
+        assert_eq!(candidate, Some([5, 1, 1, 1, 99]));
+        assert!(!ok);
+        assert_eq!(heap.key, None);
+        assert_eq!(heap.accept(candidate.unwrap(), true), None);
+        assert_eq!(pool.snapshot(), empty);
+    }
     println!(
         "heap_fixture=HeapLimit requested_bytes={WORKER_HEAP_BYTES} stale_reply=denied pool=restored"
     );

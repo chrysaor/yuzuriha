@@ -12,6 +12,25 @@ archive. On macOS arm64 the local check used the default release archive,
 SHA-256 `f122dc10a7007ed2f7473c3f99abef18d728f78b12bbc110ebf3254bd5d21985`
 (compressed). This observation does not authenticate other builds.
 
+## Prepare a reviewed module once
+
+Run `cargo run --locked --manifest-path engine/Cargo.toml --example prepared`
+from the root. The [example](examples/prepared.rs) validates the TypeScript
+before the first turn and returns 42 and 16 from two inputs.
+
+Replace repeated `execute_until` calls with one
+`PreparedActor::prepare(Trust::Reviewed, source)` and call
+`actor.execute_until(trust, input, lookup, deadline)` each time. Keep the
+same owner thread. Reauthorize each call and supply a new grant. Use
+`actor.execute_with_heap_guard` only in an externally supervised child.
+To roll back, drop the handle and call the original function with source.
+
+The handle shares only immutable JavaScript. No global cache, V8 handles,
+credentials or tool results are stored. Bound registrations in the host.
+Registration has its own cost outside turn deadlines. Each turn still
+starts a fresh worker and isolate. The [paired measurements](../bench/workers/README.md#preparation-versus-fresh-transformation)
+showed less than 1% throughput difference on two small fixtures.
+
 ## Execution contract
 
 Only a trusted host can select `Trust::Reviewed` for reviewed, terminating

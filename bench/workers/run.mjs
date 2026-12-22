@@ -29,16 +29,18 @@ if (!isMainThread) {
     parentPort.postMessage(JSON.stringify(await actor(ctx)));
   });
 } else {
-  const smoke = process.argv[2] === '--smoke';
-  assert.deepEqual(process.argv.slice(2), smoke ? ['--smoke'] : []);
+  const args = process.argv.slice(2);
+  const smoke = args.includes('--smoke');
+  const prepared = args.includes('--prepared');
+  assert.ok(args.every(arg => ['--smoke', '--prepared'].includes(arg)));
   const count = smoke ? 3 : 200;
   const warmup = smoke ? 1 : 10;
-  const modes = ['rust-fresh', 'node-fresh', 'node-warm'];
+  const modes = prepared ? ['rust-fresh', 'rust-prepared'] : ['rust-fresh', 'node-fresh', 'node-warm'];
   const binary = fileURLToPath(new URL('../../engine/target/release/examples/measure', import.meta.url));
 
   async function sample(mode, fixture) {
-    if (mode === 'rust-fresh') {
-      const run = spawnSync(binary, [fixture, smoke ? 'smoke' : 'sample'],
+    if (mode.startsWith('rust-')) {
+      const run = spawnSync(binary, [fixture, smoke ? 'smoke' : 'sample', mode],
         { encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL' });
       assert.equal(run.status, 0, run.error?.message ?? run.stderr);
       return JSON.parse(run.stdout);
@@ -70,7 +72,7 @@ if (!isMainThread) {
     }
   }
 
-  for (let round = 0; round < (smoke ? 1 : 3); round++) {
+  for (let round = 0; round < (smoke ? 1 : prepared ? 4 : 3); round++) {
     for (const fixture of ['double', 'lookup']) {
       for (const mode of modes) {
         const result = await sample(mode, fixture);

@@ -10,7 +10,11 @@ use deno_core::{Extension, JsRuntime, ModuleSpecifier, RuntimeOptions, v8};
 pub use lookup::Lookup;
 use std::time::{Duration, Instant};
 use std::{cell::Cell, rc::Rc};
-use std::{fmt, sync::OnceLock, thread};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+    thread,
+};
 
 /// Requested V8 heap size for the disposable worker experiment.
 pub const WORKER_HEAP_BYTES: usize = 32 * 1024 * 1024;
@@ -65,6 +69,52 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+fn transform(source: &str) -> Result<String, Error> {
+    yuzuriha_typescript::prepare(source, Default::default()).map_err(Error::Prepare)
+}
+
+/// An immutable, validated module for repeated reviewed turns.
+///
+/// Only generated JavaScript is shared. Each call creates its own thread,
+/// isolate, globals, deadline and optional grant. The host must bound the
+/// number of retained modules and authorize every invocation.
+#[derive(Clone)]
+pub struct PreparedActor(Arc<str>);
+
+impl PreparedActor {
+    /// Validate and transform reviewed TypeScript once, without starting V8.
+    pub fn prepare(trust: Trust, source: &str) -> Result<Self, Error> {
+        if trust != Trust::Reviewed {
+            return Err(Error::UnsupportedTrust);
+        }
+        Ok(Self(transform(source)?.into()))
+    }
+
+    /// Invoke under the same trust and owner rules as [`execute_until`].
+    /// The registration cost is outside this turn's deadline.
+    pub fn execute_until(
+        &self,
+        trust: Trust,
+        input: &str,
+        lookup: Option<Lookup>,
+        deadline: Instant,
+    ) -> Result<String, Error> {
+        dispatch(trust, || Ok(self.0.clone()), input, lookup, deadline, false)
+    }
+
+    /// Use the [disposable worker heap guard](execute_with_heap_guard).
+    /// Call only inside an externally supervised child process.
+    pub fn execute_with_heap_guard(
+        &self,
+        trust: Trust,
+        input: &str,
+        lookup: Option<Lookup>,
+        deadline: Instant,
+    ) -> Result<String, Error> {
+        dispatch(trust, || Ok(self.0.clone()), input, lookup, deadline, true)
+    }
+}
+
 /// Prepare and run one reviewed actor in a fresh runtime. Pass only JSON data.
 ///
 /// Call synchronously from the same parent thread for the life of the process.
@@ -108,7 +158,7 @@ pub fn execute_until(
     lookup: Option<Lookup>,
     deadline: Instant,
 ) -> Result<String, Error> {
-    dispatch(trust, source, input, lookup, deadline, false)
+    dispatch(trust, || transform(source), input, lookup, deadline, false)
 }
 
 /// Run a reviewed turn with a V8 heap guard in a disposable process.
@@ -125,12 +175,12 @@ pub fn execute_with_heap_guard(
     lookup: Option<Lookup>,
     deadline: Instant,
 ) -> Result<String, Error> {
-    dispatch(trust, source, input, lookup, deadline, true)
+    dispatch(trust, || transform(source), input, lookup, deadline, true)
 }
 
-fn dispatch(
+fn dispatch<M: Into<deno_core::ModuleCodeString> + Send>(
     trust: Trust,
-    source: &str,
+    module: impl FnOnce() -> Result<M, Error>,
     input: &str,
     mut lookup: Option<Lookup>,
     deadline: Instant,
@@ -148,8 +198,7 @@ fn dispatch(
     if input.len() > JSON_LIMIT || serde_json::from_str::<serde_json::Value>(input).is_err() {
         return Err(Error::InvalidInput);
     }
-    let module =
-        yuzuriha_typescript::prepare(source, Default::default()).map_err(Error::Prepare)?;
+    let module = module()?;
     if Instant::now() >= deadline {
         return Err(Error::Deadline);
     }
@@ -177,7 +226,7 @@ fn dispatch(
                 }
                 let pressure = guard_heap.then(|| Rc::new(Cell::new(false)));
                 let result = runtime.block_on(run(
-                    module,
+                    module.into(),
                     input,
                     lookup,
                     deadline,
@@ -212,7 +261,7 @@ const INVOKE: &str = r#"(async (entry, json) => {
 })"#;
 
 async fn run(
-    module: String,
+    module: deno_core::ModuleCodeString,
     input: &str,
     lookup: Option<Lookup>,
     deadline: Instant,

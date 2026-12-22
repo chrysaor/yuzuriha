@@ -53,6 +53,7 @@ engine-check:
 	cargo test --locked --manifest-path engine/Cargo.toml -- --show-output
 	cargo run --locked --manifest-path engine/Cargo.toml --example run
 	cargo run --locked --manifest-path engine/Cargo.toml --example lookup
+	cargo run --locked --manifest-path engine/Cargo.toml --example prepared
 
 engine-security: check-engine-deps check-broker-deps
 

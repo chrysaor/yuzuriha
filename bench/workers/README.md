@@ -62,3 +62,35 @@ to 12.5× across paired rounds. For lookup the ratio of medians was 3.07×.
 The reused Node worker beat fresh Rust execution in both cases. These
 measurements cannot establish a general 10× advantage, sustained capacity,
 tenant fairness or deployment readiness. See the [next gates](../../docs/workers.md).
+
+## Preparation versus fresh transformation
+
+From the same checkout, run the Rust-only comparison after building the
+release driver. The original three-mode report still uses its original data.
+
+```sh
+cargo build --locked --release --manifest-path engine/Cargo.toml --example measure
+node bench/workers/run.mjs --prepared > target/prepared.jsonl
+node bench/workers/report.mjs --prepared < target/prepared.jsonl
+```
+
+[Raw results](prepared.jsonl) on the same M3 Max host and toolchains as
+above with uncontrolled background activity, based on `a5873ee` plus the
+prepared-actor implementation in this revision. Four rounds alternate
+fresh-first and prepared-first. Both modes run the same release executable,
+one fresh isolate per call. Each case validates 10 warmups and 200 measured
+turns. All 3,200 measured replies passed. No failed or discarded rounds.
+
+| Actor | Mode | Turns/s | p50 ms | p99 ms |
+| --- | --- | ---: | ---: | ---: |
+| double | rust-fresh | 373.903 | 2.649 | 3.228 |
+| double | rust-prepared | 374.848 | 2.623 | 3.322 |
+| lookup | rust-fresh | 61.202 | 16.474 | 17.746 |
+| lookup | rust-prepared | 61.756 | 16.406 | 17.571 |
+
+Median registration outside the timed loop took 0.156 ms for double and
+0.149 ms for lookup. Median throughput differed by less than 1% on both
+tiny fixtures. Double p99 rose slightly. These runs do not demonstrate a
+meaningful speedup. Preparation moves validation to registration and leaves
+thread startup, isolate creation, module loading and execution per turn.
+Compare only within this paired run. Host load changed between experiments.
