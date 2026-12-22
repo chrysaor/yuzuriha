@@ -12,6 +12,8 @@ enum Ending {
     Resume,
     Cancel,
     Shutdown,
+    ShutdownBoth,
+    CancelPeer,
     RevokePeer,
     ExhaustOuter,
     ExhaustPeer,
@@ -77,6 +79,8 @@ fn peer_finishes_while_lookup_is_held() {
                     Ending::Resume,
                     Ending::Cancel,
                     Ending::Shutdown,
+                    Ending::ShutdownBoth,
+                    Ending::CancelPeer,
                     Ending::ExhaustOuter,
                     Ending::ExhaustPeer,
                     Ending::Resume,
@@ -134,6 +138,7 @@ async fn pair(
     } else {
         "false"
     };
+    let outer_bytes = input.len();
     let job = mailbox
         .submit(0, input, deadline, |data| async move {
             run(
@@ -158,6 +163,9 @@ async fn pair(
             .err(),
         Some(Reject::Admission(yuzuriha::AdmissionError::QueueFull))
     );
+    let (peer_entered, peer_ready) = oneshot::channel();
+    let (peer_release, peer_wait) = oneshot::channel();
+    let hold_peer = matches!(ending, Ending::ShutdownBoth | Ending::CancelPeer);
     let lookup_b = Lookup::new(
         tools.clone(),
         1,
@@ -166,6 +174,10 @@ async fn pair(
         "shared",
         move |_| async move {
             assert_eq!(owner, thread::current().id());
+            if hold_peer {
+                peer_entered.send(()).unwrap();
+                return peer_wait.await.map_err(|_| ());
+            }
             Ok(42)
         },
     );
@@ -187,7 +199,24 @@ async fn pair(
             .await
         })
         .unwrap();
-    if matches!(ending, Ending::RevokePeer) {
+    if hold_peer {
+        let nested = match select(peer_ready, Box::pin(peer)).await {
+            Either::Left((Ok(()), nested)) => nested,
+            _ => panic!("B must enter while A is still suspended"),
+        };
+        assert_eq!(actors.snapshot().by_tenant, [1, 1]);
+        assert_eq!(tools.snapshot().by_tenant, [1, 1]);
+        assert_eq!(mailbox.available().1, 0);
+        // The inner isolate must be disposed before polling the outer turn.
+        if matches!(ending, Ending::ShutdownBoth) {
+            mailbox.shutdown();
+            assert_eq!(nested.await.err(), Some(TurnError::Shutdown));
+        } else {
+            drop(nested);
+        }
+        assert!(peer_release.send(42).is_err());
+        assert_eq!(mailbox.available(), (2 * JSON_LIMIT - outer_bytes, 1));
+    } else if matches!(ending, Ending::RevokePeer) {
         assert_eq!(peer.await.unwrap().text(), r#""denied""#);
     } else if matches!(ending, Ending::ExhaustPeer) {
         assert_eq!(
@@ -201,6 +230,8 @@ async fn pair(
     assert_eq!(actors.snapshot().by_tenant, [1, 0]);
     if matches!(ending, Ending::Shutdown) {
         mailbox.shutdown();
+    }
+    if matches!(ending, Ending::Shutdown | Ending::ShutdownBoth) {
         assert_eq!(held.await.err(), Some(TurnError::Shutdown));
         assert!(release.send(41).is_err());
     } else if matches!(ending, Ending::Cancel) {
@@ -217,4 +248,5 @@ async fn pair(
             assert_eq!(held.await.unwrap().text(), "41");
         }
     }
+    assert_eq!(mailbox.available(), (2 * JSON_LIMIT, 2));
 }

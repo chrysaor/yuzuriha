@@ -187,7 +187,7 @@ before changing the native sandbox build.
 
 Run `make engine-cgroup-check` on a Linux Docker host with cgroup v2,
 swap accounting, jq, GNU tar and binutils. The [image builder](../verification/engine-cgroup.sh)
-imports only the stripped supervisor executable and its system libraries
+imports the stripped supervisor and overlap test binaries and their system libraries
 into a temporary local image. The [probe](../verification/cgroup.sh)
 uses no network or host mounts. Each worker checks the 96 MiB
 [memory.max](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)

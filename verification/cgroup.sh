@@ -51,7 +51,12 @@ probe() {
     output=$(docker logs "$id")
     printf 'case=%s pids=%s state=%s output=%s\n' "$size" "$pids" "$state" "$output"
     test "$state" = "$expected_state"
-    test "$output" = "$expected_output"
+    if [ "$size" = overlap ] && [ "$pids" = 32 ]; then
+        # An empty libtest filter also exits zero. Require the named case.
+        printf '%s\n' "$output" | grep -Fx "$expected_output"
+    else
+        test "$output" = "$expected_output"
+    fi
     cleanup
 }
 
@@ -62,6 +67,8 @@ probe 1 'exited false 0' 'ready
 if [ "$entry" = /worker ]; then
     # A stricter but different policy must fail before the first lookup.
     probe guard-healthy 'exited false 78' '' 24
+    probe overlap 'exited false 78' '' 24
+    probe overlap 'exited false 0' 'test overlap::peer_finishes_while_lookup_is_held ... ok'
     probe guard-buffers 'exited false 30' 'ready'
     probe guard-promises 'exited false 31' 'ready'
     probe guard-output 'exited false 32' 'ready'

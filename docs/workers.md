@@ -48,6 +48,14 @@ that both pools drain. Each actor can create 2,300 promises without
 exhausting the other's 4,096 budget. B can exhaust its own budget without
 poisoning A. A can also exhaust its budget across the suspension point.
 
+Two additional cases hold both lookups at once. Cancelling B releases
+its actor, tool, input and reply reservations while A can still finish.
+Shutdown with both lookups pending disposes B first and rejects both
+late replies. The [Linux container check](../verification/engine-cgroup.sh)
+runs this exact test under one CPU, 96 MiB and no swap after checking
+the worker policy. A mismatched task limit must prevent the test from
+starting. The parent also verifies that the named test actually ran.
+
 This is a test-only proof for two fixed actors in one reviewed domain.
 The pinned V8 binding requires entered isolates to be dropped in reverse
 creation order. A stays suspended until B is disposed, even if A becomes
@@ -59,7 +67,9 @@ The public runner still joins a fresh thread per turn.
 
 The [test mailbox](../engine/src/overlap/mailbox.rs) reserves UTF-8 input
 bytes and a full 64 KiB reply slot before copying input or starting work.
-The two-actor fixture allows 128 KiB of input and two reply slots in total.
+After reserving bytes, the mailbox validates JSON using the same parser
+as the public runner. Invalid input releases both permits without taking
+an actor slot or queue entry. The two-actor fixture allows 128 KiB of input and two reply slots in total.
 Queued and active calls count against both limits. A failed admission
 returns both reservations. Completing a turn frees the actor slot and input
 bytes. A successful reply owns its slot until the consumer drops it.

@@ -342,6 +342,17 @@ fn main() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Some(role) if role.starts_with("guard-") => return buffers::child(role, false),
         #[cfg(target_os = "linux")]
+        Some("cgroup-overlap") => {
+            use std::os::unix::process::CommandExt;
+            policy::require();
+            // Preserve the verified process limits and the watchdog's PID.
+            let error = Command::new("/overlap")
+                .env_clear()
+                .args(["--exact", "overlap::peer_finishes_while_lookup_is_held"])
+                .exec();
+            panic!("cannot start overlap fixture: {error}");
+        }
+        #[cfg(target_os = "linux")]
         Some(role) if role.starts_with("cgroup-guard-") => {
             policy::require();
             return buffers::child(role.strip_prefix("cgroup-").unwrap(), true);

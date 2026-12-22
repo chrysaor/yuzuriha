@@ -157,3 +157,28 @@ fn shutdown_during_final_poll_discards_the_reply() {
         assert_eq!(mailbox.replies.available_permits(), 1);
     });
 }
+
+#[test]
+fn invalid_json_cannot_hold_a_queue_position() {
+    let pool = queued();
+    let empty = pool.snapshot();
+    let mailbox = Mailbox::new(pool.clone(), JSON_LIMIT, 2);
+    let first = mailbox.submit(0, "1", deadline(), echo).unwrap();
+    let active = pool.snapshot();
+    for input in ["", "not json", "1 2", "[", "1e999"] {
+        assert_eq!(
+            mailbox.submit(0, input, deadline(), echo).err(),
+            Some(Reject::Input)
+        );
+        assert_eq!(pool.snapshot(), active);
+        assert_eq!(mailbox.inputs.available_permits(), JSON_LIMIT - 1);
+        assert_eq!(mailbox.replies.available_permits(), 1);
+    }
+    let next = mailbox.submit(0, "2", deadline(), echo).unwrap();
+    assert_eq!(pool.snapshot().queued, [1]);
+    drop(first);
+    drop(next);
+    assert_eq!(pool.snapshot(), empty);
+    assert_eq!(mailbox.inputs.available_permits(), JSON_LIMIT);
+    assert_eq!(mailbox.replies.available_permits(), 2);
+}

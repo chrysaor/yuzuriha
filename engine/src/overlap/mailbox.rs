@@ -48,6 +48,13 @@ impl Mailbox {
         }
     }
 
+    pub(super) fn available(&self) -> (usize, usize) {
+        (
+            self.inputs.available_permits(),
+            self.replies.available_permits(),
+        )
+    }
+
     pub(super) fn shutdown(&self) {
         self.stop.send_replace(true);
     }
@@ -85,6 +92,11 @@ impl Mailbox {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Reject::Full)?;
+        // Match the public runner even when the nested driver calls run directly.
+        // Bound concurrent parsing before admitting work to the actor queue.
+        if serde_json::from_str::<serde_json::Value>(input).is_err() {
+            return Err(Reject::Input);
+        }
         let data = Box::<str>::from(input);
         let job = self
             .actors
