@@ -91,8 +91,10 @@ worker-smoke worker-sample:
 cgroup-check:
 	sh verification/cgroup.sh
 
-.PHONY: load-smoke load-sample load-protection load-policy load-node-policy load-node-queue load-node-burst
-load-smoke load-sample load-protection load-policy load-node-policy load-node-queue load-node-burst:
+LOAD_TARGETS := load-smoke load-sample load-protection load-policy \
+                load-node-policy load-node-queue load-node-burst load-node-pressure
+.PHONY: $(LOAD_TARGETS)
+$(LOAD_TARGETS):
 	@node bench/workers/load/check.mjs
 	@cargo build --locked --release --manifest-path bench/Cargo.toml --bin warm
 	@node bench/workers/load/policy-check.mjs

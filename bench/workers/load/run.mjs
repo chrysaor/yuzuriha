@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { profile, checkSamples, budget, modes, phases, trace, summarize } from './trace.mjs';
+import { usesQueue, profile, checkSamples, budget, modes, phases, trace, summarize } from './trace.mjs';
 
 const smoke = process.argv[2] === '--smoke';
 const { selected, service } = profile(process.argv[2]);
@@ -37,7 +37,7 @@ async function resident(pid, start) {
 }
 
 async function trial(mode, row) {
-  const queued = ['queued', 'burst'].includes(row.policy);
+  const queued = usesQueue(row.policy);
   const flags = queued || row.policy === 'dynamic' ? ['--' + row.policy] : row.guard ? ['--fixed'] : [];
   const child = mode === 'node'
     ? spawn(process.execPath, [path('node.mjs'), ...flags])

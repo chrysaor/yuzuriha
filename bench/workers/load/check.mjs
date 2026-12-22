@@ -79,3 +79,32 @@ waiting.drain(dynamic, 120, (job, release) => {
   assert.ok(job.until > 120);
 });
 assert.equal(waiting.length, 0);
+
+// A slow grant shortens only the borrowing tenant's new wait budget.
+const limited = new Admission('dynamic');
+const releaseOld = limited.acquire(0, 0);
+const cutoff = (tenant, start, until) => limited.waitUntil(tenant, start, until);
+assert.equal(cutoff(0, 19, 99), 99);
+assert.equal(cutoff(0, 20, 99), 25);
+assert.equal(cutoff(1, 20, 99), 99);
+assert.equal(cutoff(0, 20, 23), 23);
+releaseOld();
+assert.equal(cutoff(0, 21, 99), 99);
+
+// A waiting cutoff stays fixed even if borrowing resumes before drain.
+const held = Array.from({ length: 4 }, () => limited.acquire(0, 40));
+const stop = cutoff(0, 60, 140);
+assert.ok(waiting.add({ tenant: 0, until: 140, waitUntil: stop }));
+assert.ok(waiting.add({ tenant: 1, until: 140, waitUntil: cutoff(1, 60, 140) }));
+const decisions = [];
+const observe = (job, release) => {
+  decisions.push([job.tenant, Boolean(release)]);
+  release?.();
+};
+waiting.drain(limited, 64, observe);
+assert.equal(waiting.length, 1);
+held.forEach(release => release());
+waiting.drain(limited, 65, observe);
+assert.deepEqual(decisions, [[1, true], [0, false]]);
+assert.equal(limited.active, 0);
+assert.equal(waiting.length, 0);

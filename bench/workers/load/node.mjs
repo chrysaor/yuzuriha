@@ -1,3 +1,4 @@
+import { usesQueue } from './trace.mjs';
 import { Admission, Waiting } from './admission.mjs';
 import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
@@ -6,11 +7,12 @@ import { Worker, isMainThread, workerData } from 'node:worker_threads';
 
 if (isMainThread) {
   const flag = process.argv[2];
-  assert.ok([undefined, '--guard', '--fixed', '--dynamic', '--queued', '--burst'].includes(flag));
-  const queued = flag === '--queued' || flag === '--burst';
+  const queued = flag?.startsWith('--') === true && usesQueue(flag.slice(2));
+  assert.ok(queued || [undefined, '--guard', '--fixed', '--dynamic'].includes(flag));
   const policy = queued || flag === '--dynamic' ? 'dynamic' : flag ? 'fixed' : 'shared';
   const worker = new Worker(new URL(import.meta.url), {
-    stdin: true, stdout: true, workerData: { policy, queued, waitLimit: flag === '--burst' ? 20 : 100 },
+    stdin: true, stdout: true,
+    workerData: { policy, queued, pressure: flag === '--pressure', waitLimit: flag === '--burst' ? 20 : 100 },
   });
   process.stdin.pipe(worker.stdin);
   worker.stdout.pipe(process.stdout);
@@ -83,7 +85,9 @@ if (isMainThread) {
       if (now >= job.until) return reply(id, 'deadline', now - start);
       const release = slots.acquire(tenant, now);
       if (release) return dispatch(job, release, now);
-      job.waitUntil = Math.min(job.until, start + workerData.waitLimit);
+      job.waitUntil = workerData.pressure
+        ? slots.waitUntil(tenant, start, job.until)
+        : Math.min(job.until, start + workerData.waitLimit);
       if (now >= job.waitUntil) return reply(id, 'rejected', now - start);
       if (!waiting.add(job)) return reply(id, 'rejected', 0);
       // Round up so an early timer cannot strand an expired waiter.

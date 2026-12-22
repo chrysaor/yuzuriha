@@ -1,7 +1,7 @@
 // Recompute every local sample from replies, including late deliveries.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { profile, checkSamples, trace, modes, phases, summarize } from './trace.mjs';
+import { usesQueue, profile, checkSamples, trace, modes, phases, summarize } from './trace.mjs';
 
 const rows = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 const jobs = trace(500, 2);
@@ -32,7 +32,7 @@ for (const { name, group } of groups) {
     assert.deepEqual(row.total, summarize(jobs, row.replies));
     for (const [i, reply] of row.replies.entries()) {
       const sent = row.sent[reply.id];
-      if (['queued', 'burst'].includes(row.policy)) {
+      if (usesQueue(row.policy)) {
         assert.ok(Number.isSafeInteger(reply.wait_us) && reply.wait_us >= 0);
         assert.ok(reply.wait_us <= (reply.end - sent) * 1000 + 1);
       }
@@ -46,7 +46,7 @@ for (const { name, group } of groups) {
     assert.equal(row.elapsed_ms, Math.max(5000, row.replies.at(-1).end));
     assert.equal(row.delivered_s, row.total.delivered * 1000 / row.elapsed_ms);
     assert.ok(row.after.cpu_s >= row.before.cpu_s && row.after.rss_kib > 0);
-    if (['queued', 'burst'].includes(row.policy)) {
+    if (usesQueue(row.policy)) {
       const waits = row.replies.map(r => r.wait_us).sort((a, b) => a - b);
       console.log(name, row.round, 'p99 admission wait us', waits[Math.ceil(.99 * waits.length) - 1]);
     }
@@ -69,15 +69,18 @@ for (const { name, group } of groups) {
     const byTenant = [0, 1].map(tenant => {
       const subset = jobs.filter(job => job.phase === phase && job.tenant === tenant);
       const ids = new Set(subset.map(job => job.id));
-      return group.map(row => summarize(subset, row.replies.filter(r => ids.has(r.id))).delivered);
+      return group.map(row => summarize(subset, row.replies.filter(r => ids.has(r.id))));
     });
-    console.log(phase, 'delivered per round by tenant', JSON.stringify(byTenant));
+    const delivered = byTenant.map(rounds => rounds.map(r => r.delivered));
+    console.log(phase, 'delivered per round by tenant', JSON.stringify(delivered));
     if (service === 'node' && (phase === 'skew' || phase === 'stall')) {
       const tenant = Number(phase === 'stall');
       const offered = jobs.filter(j => j.phase === phase && j.tenant === tenant).length * group.length;
-      const successes = byTenant[tenant].reduce((a, b) => a + b, 0);
+      const successes = delivered[tenant].reduce((a, b) => a + b, 0);
       console.log(name, phase, 'target', successes + '/' + offered,
         successes === offered ? 'met' : 'missed');
+      console.log(name, phase, 'target p99 ms by round',
+        byTenant[tenant].map(r => r.p99_ms?.toFixed(2) ?? 'none').join('/'));
     }
     if (protection) {
       const offset = phases.indexOf(phase) * 4;

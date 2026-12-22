@@ -54,8 +54,11 @@ export function checkSamples(samples) {
   }
 }
 
+export const usesQueue = policy => ['queued', 'burst', 'pressure'].includes(policy);
+
 export function profile(flag) {
   switch (flag) {
+    case '--node-pressure': return { service: 'node', selected: ['queued', 'burst', 'pressure'] };
     case '--node-burst': return { service: 'node', selected: ['dynamic', 'queued', 'burst'] };
     case '--node-queue': return { service: 'node', selected: ['dynamic', 'queued'] };
     case '--node-policy': return { service: 'node', selected: ['shared', 'fixed', 'dynamic'] };

@@ -11,12 +11,21 @@ export class Admission {
 
   get active() { return this.#active; }
 
+  #slow(now) {
+    const oldest = this.#first.values().next().value;
+    return this.#policy === 'dynamic' && oldest !== undefined && now - oldest.start >= 20;
+  }
+
+  // Only new waiters for the dynamically capped tenant have a shorter
+  // cutoff under pressure. Never extend a request's original deadline.
+  waitUntil(tenant, start, until) {
+    return tenant === 0 && this.#slow(start) ? Math.min(until, start + 5) : until;
+  }
+
   acquire(tenant, now) {
     if (this.#active >= 8) return null;
     if (tenant === 0 && this.#first.size >= 4) {
-      const oldest = this.#first.values().next().value;
-      if (this.#policy === 'fixed' || (this.#policy === 'dynamic' && now - oldest.start >= 20))
-        return null;
+      if (this.#policy === 'fixed' || this.#slow(now)) return null;
     }
     // Unique even when multiple grants share a timestamp.
     const grant = { start: now };

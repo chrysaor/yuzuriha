@@ -264,3 +264,59 @@ for profile in node-policy node-queue node-burst; do
   gzip -dc "bench/workers/load/$profile.jsonl.gz" | node bench/workers/load/report.mjs "--$profile"
 done
 ```
+
+## Node queue latency experiment
+
+Compare full waiting, a uniform 20 ms queue cutoff and a cutoff based
+on grant age. Keep all 8 slots, 24 waiters per tenant, the 100 ms
+scheduled deadline, 2 ms arrival interval and the five-phase trace.
+When the dynamically capped tenant has a grant at least 20 ms old,
+give its new waiters up to 5 ms from receipt. All other waiters retain
+their original deadlines. Never shorten active calls or extend deadlines.
+
+Require 1,350 timely responses during skew for the busy tenant and
+750 during stalls for the healthy peer. Compare the median round p99
+of timely responses against full waiting. Report total deliveries,
+rejections and expirations as well, since failing slow requests can
+lower successful latency. Use three randomized rounds and keep failures.
+
+```sh
+make load-node-pressure > pressure.jsonl
+node bench/workers/load/report.mjs --node-pressure < pressure.jsonl
+for file in node-pressure node-pressure-repeat; do
+  gzip -dc "bench/workers/load/$file.jsonl.gz" | node bench/workers/load/report.mjs --node-pressure
+done
+```
+
+The [worker](node.mjs) sets the queue cutoff once if a request cannot
+start immediately. It uses the oldest outstanding grant of the same
+dynamic tenant. A grant released after enqueue cannot extend the
+cutoff. A job that reaches the queue cutoff before its request deadline
+counts as rejected. Timer delivery may occur later. The policy never
+uses the scenario, payload or expected result. It changes the Node
+comparison fixture only. The Rust library still lets the caller choose
+a fixed or dynamic concurrency limit.
+
+The [first run](node-pressure.jsonl.gz) and [repeat](node-pressure-repeat.jsonl.gz)
+used the fixture changes on top of `eff0bca` with Node 24.21.0 on an Apple
+M3 Max (14 cores, 36 GiB, macOS arm64). Both ran locally without CPU or
+memory isolation. Each row covers 7,500 requests over three rounds.
+The two target columns count timely responses out of 1,350 and 750.
+Latency is the median of the three round p99s for timely responses.
+
+| Run | Policy | Skew | Stall | p99 (ms) | Delivered | Deadline | Cancelled | Rejected |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | queued | 1350 | 750 | 85.99 | 6073 | 1238 | 189 | 0 |
+| First | burst | 1350 | 742 | 59.61 | 6338 | 179 | 34 | 949 |
+| First | pressure | 1350 | 750 | 45.84 | 6342 | 137 | 30 | 991 |
+| Repeat | queued | 1350 | 745 | 86.99 | 6068 | 1244 | 188 | 0 |
+| Repeat | burst | 1346 | 749 | 59.49 | 6338 | 171 | 25 | 966 |
+| Repeat | pressure | 1350 | 750 | 45.65 | 6340 | 136 | 23 | 1001 |
+
+Pressure met both targets in all six rounds. During stalls, the healthy
+peer's round p99 ranged from 13.80 to 27.22 ms with pressure and from
+77.68 to 94.00 ms with full waiting. The shorter cutoff also rejected
+34 of 750 requests from the recovering tenant in each run. Full waiting
+delivered all 750 in both runs. Measure recovery separately before
+choosing a default. These local results cannot establish a production
+success rate or a speedup over another runtime.
