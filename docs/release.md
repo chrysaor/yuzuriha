@@ -48,3 +48,5 @@ shasum -a 256 target/package/yuzuriha-0.1.0.crate
   through the coordinated disclosure process when appropriate, and decide
   whether to yank. Publish a corrected patch version. Existing lockfiles
   may still reference a yanked release.
+
+See the [1.0 readiness review](compatibility.md) before proposing a stable release.

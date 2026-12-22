@@ -30,3 +30,5 @@ cargo +1.85.0 test --locked
 for example in examples/*.rs; do
     cargo +1.85.0 run --locked --example "$(basename "$example" .rs)"
 done
+cd "$case_dir"
+sh ../../verification/migrate.sh "$case_dir"
