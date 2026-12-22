@@ -25,6 +25,7 @@ export function summarize(jobs, replies) {
     const job = pending.get(id);
     assert.ok(job, 'duplicate or unknown reply');
     pending.delete(id);
+    assert.ok(Number.isFinite(end), 'invalid reply timestamp');
     const elapsed = end - job.scheduled;
     assert.ok(Number.isFinite(elapsed) && elapsed >= 0);
     if (result === 'cancelled') assert.equal(job.kind, 'cancel');
@@ -67,6 +68,7 @@ export function profile(flag) {
     case '--node-queue': return { service: 'node', selected: ['dynamic', 'queued'] };
     case '--node-policy': return { service: 'node', selected: ['shared', 'fixed', 'dynamic'] };
     case '--policy': return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'] };
+    case '--paired': return { rounds: 20 };
     case '--sample': case '--protection': case '--smoke': case undefined: return {};
     default: throw Error('unknown measurement profile');
   }

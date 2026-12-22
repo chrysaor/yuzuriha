@@ -1,3 +1,4 @@
+import { median, pairedRatio } from './paired.mjs';
 import { Admission, Waiting } from './admission.mjs';
 // Validate the entire run before publishing a phase count.
 import assert from 'node:assert/strict';
@@ -6,6 +7,9 @@ import { checkSamples, summarize } from './trace.mjs';
 const job = { id: 1, tenant: 1, kind: 'normal', scheduled: 10 };
 const ok = { id: 1, result: '1000002', end: 20 };
 assert.throws(() => summarize([job], []));
+for (const end of [null, '10', Infinity, NaN]) {
+  assert.throws(() => summarize([{ ...job, scheduled: 0 }], [{ ...ok, end }]));
+}
 assert.throws(() => summarize([job], [ok, ok]));
 assert.throws(() => summarize([job], [{ ...ok, result: '2' }]));
 assert.throws(() => summarize([job], [{ ...ok, id: 2 }]));
@@ -205,3 +209,16 @@ assert.ok(demand.hasPeerDemand(9, 2));
 assert.equal(demand.hasPeerDemand(10, 2), false);
 assert.ok(demand.hasPeerDemand(10, 1));
 assert.equal(demand.hasPeerDemand(20, 1), false);
+
+// Keep whole rounds paired, including zero successes. Never divide by zero.
+assert.equal(median([9, 1, 3, 7]), 5);
+assert.equal(median([7, 9, 1]), 7);
+const series = Array.from({ length: 20 }, (_, i) => ({ round: i + 1, delivered_s: i + 1 }));
+const twice = series.map(r => ({ ...r, delivered_s: r.delivered_s * 2 }));
+assert.deepEqual(pairedRatio(twice, series), { median: 2, ci95: [2, 2] });
+assert.throws(() => pairedRatio(twice.slice(1), series.slice(1)));
+assert.throws(() => pairedRatio(twice, series.toReversed()));
+assert.throws(() => pairedRatio(twice, [...series.slice(0, -1), series[0]]));
+const zeros = twice.map((r, i) => i < 10 ? { ...r, delivered_s: 0 } : r);
+assert.deepEqual(pairedRatio(zeros, series), { median: 1, ci95: [0, 2] });
+assert.equal(pairedRatio(series, zeros), null);

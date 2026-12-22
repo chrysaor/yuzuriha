@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { usesQueue, profile, checkSamples, budget, modes, phases, trace, summarize } from './trace.mjs';
 
 const smoke = process.argv[2] === '--smoke';
-const { selected, service } = profile(process.argv[2]);
+const { selected, service, rounds = smoke ? 1 : 3 } = profile(process.argv[2]);
 const comparison = selected !== undefined;
 const protection = comparison || process.argv[2] === '--protection';
-assert.ok(smoke || protection || process.argv[2] === '--sample');
+assert.ok(smoke || protection || process.argv[2] === '--paired' || process.argv[2] === '--sample');
 const count = smoke ? 24 : 500;
 const interval = 2;
 const jobs = trace(count, interval);
@@ -109,7 +109,7 @@ async function trial(mode, row) {
   }
 }
 
-for (let round = 1; round <= (smoke ? 1 : 3); round++) {
+for (let round = 1; round <= rounds; round++) {
   const order = comparison
     ? selected.map(policy => ({ mode: service, policy, guard: policy === 'fixed' }))
     : modes.flatMap(mode => (protection ? [false, true] : [false]).map(guard => ({ mode, guard })));

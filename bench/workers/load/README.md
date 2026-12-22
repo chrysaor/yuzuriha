@@ -21,6 +21,59 @@ Do not drop zero-success rounds or make a claim with an undefined ratio.
 The local smoke and sample profiles are harness checks. No CPU or memory
 quota is imposed, so report wall throughput only. No speedup claim follows.
 
+## Paired local replay
+
+Run `make load-paired > target/paired.jsonl` after creating `target/`.
+Allow about six minutes. Run the report only after the driver exits
+successfully. Keep the JSONL even when a trial fails.
+
+```sh
+node bench/workers/load/report.mjs --paired < target/paired.jsonl
+gzip -dc bench/workers/load/paired.jsonl.gz | node bench/workers/load/report.mjs --paired
+```
+
+Each of 20 rounds runs the same five-phase sample in a fresh random
+order across three services. Each service warms up once per round.
+The report checks all 60 rows and recomputes each outcome before
+printing ratios. A missing, duplicate, failed or out-of-order round
+invalidates the comparison. Each ratio divides AdaptivePool's wall
+throughput by the baseline's wall throughput in the same round.
+A zero numerator stays in the sample. A zero denominator makes the
+entire comparison with that baseline undefined.
+
+The [estimator](paired.mjs) resamples 20 round ratios with replacement
+10,000 times. It uses xorshift32 with seed `0x593331` for reproducibility.
+The 95% percentile interval uses the nearest ranks at 2.5% and 97.5%
+of the resampled medians. For even samples the median averages the two
+middle values. These intervals describe variation between local rounds.
+They cannot account for systematic differences in the hosts or services.
+
+### Local results
+
+[Raw trials](paired.jsonl.gz) on an Apple M3 Max, 14 logical CPUs,
+36 GiB RAM, Darwin 25.6.0 arm64, Node 24.21.0 and Rust 1.100.0.
+Release build with the locked bench dependencies at `3e60c71` plus the
+paired driver in this revision. All six service orders occurred. All
+150,000 arrivals had one validated terminal outcome. No rounds were
+discarded. Each service received 50,000 arrivals. Rates and successful
+p99 values are medians of 20 rounds. Counts are totals.
+
+| Service | Delivered/s | p99 ms | Delivered | Deadline | Cancelled | Rejected |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| AdaptivePool | 334.47 | 56.97 | 36,347 | 1,231 | 440 | 11,982 |
+| Tokio semaphore | 353.33 | 57.30 | 36,411 | 1,192 | 458 | 11,939 |
+| Node worker | 355.24 | 53.11 | 35,269 | 1,550 | 564 | 12,617 |
+
+The median of within-round ratios differs from dividing the table
+medians. AdaptivePool relative to Tokio was 1.001× (95% interval
+0.972–1.030) and relative to Node was 1.061× (0.973–1.098).
+Both intervals include parity. During stalls, the healthy tenant
+received 3,182 of 5,000 timely results with AdaptivePool, 3,077
+with Tokio and 2,032 with Node. All three lost healthy traffic when
+sharing eight slots. The native Rust path runs no V8 actor. The load
+generator shared the host, background activity was uncontrolled and
+no CPU or memory quotas were enforced. Per-core qualification remains open.
+
 ## Local reproduction
 
 Run from the root on a POSIX host with Node 24, the pinned Rust toolchain

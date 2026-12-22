@@ -2,6 +2,7 @@
 
 verify: fmt clippy test doc shift scheduler-smoke typescript-check
 	node bench/workers/load/check.mjs
+	gzip -dc bench/workers/load/paired.jsonl.gz | node bench/workers/load/report.mjs --paired > /dev/null
 
 fmt:
 	cargo fmt --all --check
@@ -106,7 +107,7 @@ worker-smoke worker-sample:
 cgroup-check:
 	sh verification/cgroup.sh
 
-LOAD_TARGETS := load-smoke load-sample load-protection load-policy \
+LOAD_TARGETS := load-smoke load-sample load-paired load-protection load-policy \
                 load-node-policy load-node-queue load-node-burst load-node-pressure \
                 load-node-recovery load-node-reserved load-node-five load-node-elastic
 .PHONY: $(LOAD_TARGETS)

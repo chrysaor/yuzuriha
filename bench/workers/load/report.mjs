@@ -1,11 +1,13 @@
 // Recompute every local sample from replies, including late deliveries.
+import { median, pairedRatio } from './paired.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { usesQueue, profile, checkSamples, trace, modes, phases, summarize } from './trace.mjs';
 
 const rows = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 const jobs = trace(500, 2);
-const { selected, service } = profile(process.argv[2]);
+const paired = process.argv[2] === '--paired';
+const { selected, service, rounds = 3 } = profile(process.argv[2]);
 const comparison = selected !== undefined;
 const protection = comparison || process.argv[2] === '--protection';
 const policies = protection ? [false, true] : [false];
@@ -20,9 +22,16 @@ const groups = comparison
       group: rows.filter(row => !row.policy && row.mode === mode &&
         (protection ? row.guard === guard : !row.guard)),
     })));
-assert.equal(rows.length, 3 * groups.length);
+assert.equal(rows.length, rounds * groups.length);
+if (paired) {
+  for (const [i, row] of rows.entries()) {
+    assert.equal(row.round, Math.floor(i / modes.length) + 1);
+    assert.equal(row.guard, false);
+    assert.equal(row.policy, undefined);
+  }
+}
 for (const { name, group } of groups) {
-  assert.deepEqual(group.map(row => row.round), [1, 2, 3]);
+  assert.deepEqual(group.map(row => row.round), Array.from({ length: rounds }, (_, i) => i + 1));
   for (const row of group) {
     assert.equal(row.failure, undefined);
     if (protection) checkSamples(row.samples);
@@ -32,6 +41,7 @@ for (const { name, group } of groups) {
     assert.deepEqual(row.total, summarize(jobs, row.replies));
     for (const [i, reply] of row.replies.entries()) {
       const sent = row.sent[reply.id];
+      assert.ok(Number.isFinite(sent));
       if (usesQueue(row.policy)) {
         assert.ok(Number.isSafeInteger(reply.wait_us) && reply.wait_us >= 0);
         assert.ok(reply.wait_us <= (reply.end - sent) * 1000 + 1);
@@ -45,7 +55,11 @@ for (const { name, group } of groups) {
     }
     assert.equal(row.elapsed_ms, Math.max(5000, row.replies.at(-1).end));
     assert.equal(row.delivered_s, row.total.delivered * 1000 / row.elapsed_ms);
-    assert.ok(row.after.cpu_s >= row.before.cpu_s && row.after.rss_kib > 0);
+    for (const sample of [row.before, row.after]) {
+      assert.ok(Number.isFinite(sample.cpu_s) && sample.cpu_s >= 0);
+      assert.ok(Number.isSafeInteger(sample.rss_kib) && sample.rss_kib > 0);
+    }
+    assert.ok(row.after.cpu_s >= row.before.cpu_s);
     if (usesQueue(row.policy)) {
       const waits = row.replies.map(r => r.wait_us).sort((a, b) => a - b);
       console.log(name, row.round, 'p99 admission wait us', waits[Math.ceil(.99 * waits.length) - 1]);
@@ -58,11 +72,12 @@ for (const { name, group } of groups) {
 }
 
 for (const { name, group } of groups) {
-  const ordered = field => group.map(field).sort((a, b) => a - b);
-  const rates = ordered(row => row.delivered_s).map(n => n.toFixed(2));
-  const p99 = ordered(row => row.total.p99_ms);
+  const rates = group.map(row => row.delivered_s);
+  const range = [Math.min(...rates), median(rates), Math.max(...rates)];
+  const p99 = group.map(row => row.total.p99_ms);
   const sum = field => group.reduce((n, row) => n + row.total[field], 0);
-  console.log(name, 'min/median/max', rates.join('/'), 'median p99 ms', p99[1]?.toFixed(2),
+  console.log(name, 'min/median/max', range.map(n => n.toFixed(2)).join('/'),
+    'median p99 ms', p99.includes(null) ? 'undefined' : median(p99).toFixed(2),
     'delivered/deadline/cancelled/rejected',
     ['delivered', 'deadline', 'cancelled', 'rejected'].map(sum).join('/'));
   for (const phase of phases) {
@@ -73,6 +88,13 @@ for (const { name, group } of groups) {
     });
     const delivered = byTenant.map(rounds => rounds.map(r => r.delivered));
     console.log(phase, 'delivered per round by tenant', JSON.stringify(delivered));
+    if (paired) {
+      const latency = group.map(row => row.phases[phase].p99_ms);
+      console.log(name, phase, 'successful p99 ms by round', JSON.stringify(latency));
+      const counts = ['delivered', 'deadline', 'cancelled', 'rejected']
+        .map(key => group.reduce((sum, row) => sum + row.phases[phase][key], 0));
+      console.log(name, phase, 'delivered/deadline/cancelled/rejected', counts.join('/'));
+    }
     const slowPeer = phase === 'slow' && selected?.includes('elastic');
     if (service === 'node' && (slowPeer || ['skew', 'stall', 'recovery'].includes(phase))) {
       const tenant = Number(phase === 'stall' || slowPeer);
@@ -101,5 +123,14 @@ for (const { name, group } of groups) {
         Math.max(...row.samples.slice(offset, offset + 4).map(point => point.rss_kib)));
       console.log(phase, 'largest observed RSS KiB per round', rss.join('/'));
     }
+  }
+}
+
+if (paired) {
+  const byMode = new Map(groups.map(({ name, group }) => [name, group]));
+  for (const baseline of ['tokio', 'node']) {
+    const ratio = pairedRatio(byMode.get('adaptive'), byMode.get(baseline));
+    console.log('local delivered/s ratio adaptive /', baseline,
+      ratio ? JSON.stringify(ratio) : 'undefined (zero baseline)');
   }
 }
