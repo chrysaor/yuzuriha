@@ -1,10 +1,22 @@
-//! Linux only. Limit new virtual mappings in a disposable, initialized worker.
+//! Linux only. Check the inherited ceiling before V8 starts, then tighten it.
 use super::{Turn, emit};
 use std::time::{Duration, Instant};
 use yuzuriha::{AdaptivePool, Tenant};
 use yuzuriha_engine::{Error, Lookup, Trust, execute_with_heap_guard};
 
 const LIMITED: [u8; 6] = [0, 10, 1, 1, 1, 99];
+
+const STARTUP: libc::rlim_t = 4 * 1024 * 1024 * 1024;
+
+fn limits() -> libc::rlimit {
+    let mut actual = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: The output points to a writable rlimit for the entire call.
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut actual) }, 0);
+    actual
+}
 
 fn restrict_growth() {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -24,22 +36,23 @@ fn restrict_growth() {
         rlim_cur: cap,
         rlim_max: cap,
     };
-    let mut actual = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: Both pointers refer to valid rlimit values for the entire call.
-    // Only this disposable process is affected. Never raise an inherited cap.
-    unsafe {
-        assert_eq!(libc::getrlimit(libc::RLIMIT_AS, &mut actual), 0);
-        assert!(cap <= actual.rlim_cur && cap <= actual.rlim_max);
-        assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &limit), 0);
-        assert_eq!(libc::getrlimit(libc::RLIMIT_AS, &mut actual), 0);
-    }
+    let inherited = limits();
+    assert!(cap <= inherited.rlim_cur && cap <= inherited.rlim_max);
+    // SAFETY: The input is valid for the call in this disposable process.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_AS, &limit) }, 0);
+    let actual = limits();
     assert_eq!((actual.rlim_cur, actual.rlim_max), (cap, cap));
 }
 
 pub(super) fn child(role: &str) {
+    let inherited = limits();
+    assert_eq!((inherited.rlim_cur, inherited.rlim_max), (STARTUP, STARTUP));
+    // Reserve only. Never touch the pages if the launcher regresses.
+    assert!(
+        Vec::<u8>::new()
+            .try_reserve_exact(STARTUP as usize)
+            .is_err()
+    );
     let large = role == "as-large";
     let tenant = Tenant {
         base: 1,
@@ -109,5 +122,7 @@ pub(super) fn check(pool: &AdaptivePool, rt: &tokio::runtime::Runtime) {
         assert_eq!(turn.key, None);
         assert_eq!(pool.snapshot(), empty);
     }
-    println!("address_space_fixture=growth_64MiB rejected_256MiB recovered_1MiB pool=restored");
+    println!(
+        "address_space_fixture=startup_4GiB growth_64MiB rejected_256MiB recovered_1MiB pool=restored"
+    );
 }

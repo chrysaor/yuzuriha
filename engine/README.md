@@ -180,11 +180,14 @@ OS memory limit. It leaves ordinary engine calls unchanged.
 
 ## Linux address-space experiment
 
-The [Linux child](tests/supervisor/address_space.rs) starts with the
-same process CPU limits as the busy-loop test and the disposable heap
-guard. A host lookup reads VmSize from /proc/self/status and sets both
+On 64-bit Linux the [launcher](tests/supervisor/limits.sh) sets both
 [RLIMIT_AS](https://man7.org/linux/man-pages/man2/getrlimit.2.html)
-limits to that value plus 64 MiB. The host verifies both limits before
+limits to 4 GiB before executing either memory test worker. It refuses
+to launch if either inherited limit is lower. The [child](tests/supervisor/address_space.rs)
+checks both limits and requires a 4 GiB reservation to fail before V8
+initialization. It also runs under the busy-loop CPU limits and the
+disposable heap guard. A host lookup reads VmSize from /proc/self/status
+and tightens both limits to that value plus 64 MiB. It checks them before
 returning to the reviewed actor. In the large case a fallible native
 reservation of 256 MiB must fail before the host sends a checkpoint
 frame. The actor then requests a 256 MiB Uint8Array. Either a caught
@@ -195,21 +198,24 @@ fails the check.
 The supervisor reaps the child and checks the pool before a fresh
 1 MiB case under the same policy returns 42.
 
-This bounds new virtual mappings after the checkpoint. Existing reservations
-can still become resident. Startup, earlier allocations, descendants and
-aggregate tenant memory need separate controls. The limit does not count
+The 4 GiB ceiling is a fixture setting. Existing virtual reservations
+can still become resident. Descendants and aggregate tenant memory need
+separate controls. The limit does not count
 live ArrayBuffer bytes. Never apply it to a shared application process.
 
 ## Worker recovery
 
 The [supervisor test](tests/supervisor.rs) deliberately blocks a native
-lookup in a separate child. The test parent revokes the turn at its outer
-deadline, kills and reaps the child, then starts one fresh child on a
+lookup in a separate child. One run cancels the turn after the peer
+finishes. Another lets the outer deadline expire. In both cases the parent
+revokes the turn, kills and reaps the child, then starts one fresh child on a
 different task. It rejects the old buffered result and checks tenant, worker and
 actor generations, turn, operation and single delivery. Even a successful
 exit loses its turn if the child returns a different tenant's identity,
 a truncated frame or multiple frames. The parent checks the deadline
-again at delivery. These fixed one-byte identifiers exercise matching
+again at delivery. Cancellation before launch prevents a spawn. Cancellation
+after a successful exit can still discard a buffered reply. Delivery and
+cancellation share an atomic flag so only one can win. These fixed one-byte identifiers exercise matching
 only. They cannot authenticate a sender or prevent reuse after wraparound.
 The cutoff starts before spawn. Scheduling, termination and reaping can add latency.
 

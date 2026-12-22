@@ -129,9 +129,9 @@ pressure in a disposable child and cannot guarantee a hard ceiling. The
 CPU signal delivery for a busy child and normal completion for a second
 child under the same limits on macOS and Linux. The
 ordinary runner has no CPU limit. The [resident memory checkpoint](../engine/README.md#resident-memory-checkpoint)
-tests rejection after a buffer is touched. Continuous process containment
-and pre-allocation limits remain open. The [Linux address-space test](../engine/README.md#linux-address-space-experiment)
-limits virtual growth after initialization. It cannot establish a resident
+tests rejection after a buffer is touched. The [64-bit Linux address-space test](../engine/README.md#linux-address-space-experiment)
+caps virtual memory before worker execution and tightens the limit during
+a host lookup. It cannot establish a resident
 ceiling or an independent quota for all external buffers. The [launch
 budget](../engine/tests/supervisor/launch.rs) applies within one test
 supervisor. Passing CI cannot authorize a deployment.

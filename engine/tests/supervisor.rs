@@ -2,7 +2,11 @@
 use std::{
     io::{Read, Write},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -99,7 +103,7 @@ fn heap_pressure(prepared: bool) {
 #[path = "supervisor/resident.rs"]
 mod resident;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[path = "supervisor/address_space.rs"]
 mod address_space;
 
@@ -113,8 +117,13 @@ fn worker_command(role: &str) -> Command {
         command
             .args([
                 "-c",
-                r#"ulimit -c 0 && ulimit -S -t 1 && ulimit -H -t 3 && exec "$1" "$2""#,
-                "yuzuriha-cpu-test",
+                include_str!("supervisor/limits.sh"),
+                "yuzuriha-worker-test",
+                if matches!(role, "as-large" | "as-small") {
+                    "address-space"
+                } else {
+                    "cpu"
+                },
             ])
             .arg(exe)
             .arg(role);
@@ -135,6 +144,8 @@ impl Drop for Worker {
 }
 
 struct Turn {
+    // Cancellation and delivery compete for the same one-shot right.
+    closed: Arc<AtomicBool>,
     started: bool,
     key: Option<[u8; KEY_LEN]>,
     deadline: Instant,
@@ -143,6 +154,7 @@ struct Turn {
 impl Turn {
     fn new(key: [u8; KEY_LEN], deadline: Instant) -> Self {
         Self {
+            closed: Arc::default(),
             started: false,
             key: Some(key),
             deadline,
@@ -155,7 +167,7 @@ impl Turn {
         if self.started || self.key.is_none() {
             return false;
         }
-        if Instant::now() >= self.deadline {
+        if self.closed.load(Ordering::Acquire) || Instant::now() >= self.deadline {
             self.key = None;
             return false;
         }
@@ -174,7 +186,7 @@ impl Turn {
             return None;
         }
         self.key.take();
-        Some(frame[KEY_LEN])
+        (!self.closed.swap(true, Ordering::AcqRel)).then_some(frame[KEY_LEN])
     }
 
     fn run(&mut self, role: &str, entered: Option<mpsc::Sender<()>>) -> (Option<Frame>, bool) {
@@ -215,7 +227,7 @@ impl Turn {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            if Instant::now() >= self.deadline {
+            if self.closed.load(Ordering::Acquire) || Instant::now() >= self.deadline {
                 self.key = None;
                 child.kill().unwrap();
                 let status = child.wait().unwrap();
@@ -252,7 +264,10 @@ impl Turn {
         }
         let frame = reader.join().unwrap();
         // EOF ends this worker's only chance to return a valid frame.
-        if !status.success() || frame.as_ref().is_none_or(|f| !self.matches_live_turn(f)) {
+        if self.closed.load(Ordering::Acquire)
+            || !status.success()
+            || frame.as_ref().is_none_or(|f| !self.matches_live_turn(f))
+        {
             self.key = None;
         }
         (frame, status.success())
@@ -324,7 +339,7 @@ fn main() {
             role @ ("parent-first" | "parent-restart" | "parent-peer" | "parent-before"
             | "parent-next" | "parent-race"),
         ) => restart::parent(role),
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         Some(role @ ("as-large" | "as-small")) => return address_space::child(role),
         Some("heap") => return heap_pressure(false),
         Some("prepared-heap") => return heap_pressure(true),
@@ -392,7 +407,7 @@ fn main() {
     #[cfg(unix)]
     restart::check();
     launch::check(&pool, &rt);
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     address_space::check(&pool, &rt);
     lost_ack(&pool, &rt);
 
@@ -461,8 +476,30 @@ fn main() {
     println!(
         "heap_fixture=HeapLimit requested_bytes={WORKER_HEAP_BYTES} stale_reply=denied pool=restored"
     );
+    let mut cancelled = Turn::new([0, 2, 1, 1, 1], Instant::now() + Duration::from_secs(5));
+    cancelled.closed.store(true, Ordering::Release);
+    assert_eq!(cancelled.run("healthy", None), (None, false));
+    assert!(!cancelled.started);
+    assert!(cancelled.key.is_none());
+
+    let mut buffered = Turn::new([0, 2, 1, 1, 1], Instant::now() + Duration::from_secs(5));
+    let (frame, ok) = buffered.run("healthy", None);
+    assert!(ok);
+    assert!(!buffered.closed.swap(true, Ordering::AcqRel));
+    assert_eq!(buffered.accept(frame.unwrap(), ok), None);
+    assert!(buffered.key.is_none());
+
+    for cancel in [true, false] {
+        recovery(&pool, &rt, cancel);
+    }
+}
+
+fn recovery(pool: &AdaptivePool, rt: &tokio::runtime::Runtime, cancel: bool) {
+    let empty = pool.snapshot();
+    let budget = || tokio::time::Instant::now() + Duration::from_secs(30);
     let (tx, rx) = mpsc::channel();
     let mut turn = Turn::new([0, 1, 1, 1, 1], Instant::now() + Duration::from_secs(5));
+    let closed = Arc::clone(&turn.closed);
     let cutoff = turn.deadline;
     let blocked = pool
         .try_start(0, 0, budget(), move || async move {
@@ -495,14 +532,18 @@ fn main() {
         assert_eq!(rt.block_on(peer).unwrap(), Some(42));
         assert!(Instant::now() < cutoff);
         assert_eq!(pool.snapshot().queued, [1, 0]);
+        if cancel {
+            assert!(!closed.swap(true, Ordering::AcqRel));
+        }
         let (turn, result) = worker.join().unwrap();
+        assert_eq!(Instant::now() < cutoff, cancel);
         (turn, result, replacement)
     });
     let late = late.unwrap();
     assert_eq!(late, OLD);
     assert!(!success);
     assert_eq!(turn.key, None);
-    assert_eq!(turn.accept(late, success), None);
+    assert_eq!(turn.accept(late, true), None);
     assert_eq!(pool.snapshot().queued, [0, 0]);
     assert_eq!(pool.snapshot().by_tenant, [1, 0]);
 
@@ -521,10 +562,13 @@ fn main() {
     // A frame can expire after the child exits but before delivery.
     let mut expired = Turn {
         deadline: Instant::now(),
+        closed: Arc::default(),
         ..turn
     };
     assert_eq!(expired.accept(fresh, success), None);
     assert_eq!(turn.accept(fresh, false), None);
     assert_eq!(turn.accept(fresh, success), Some(42));
+    assert!(turn.closed.swap(true, Ordering::AcqRel));
+    println!("recovery_fixture=cancel:{cancel} stale_reply=denied peer=42 next=42 pool=restored");
     assert_eq!(turn.accept(fresh, success), None);
 }
