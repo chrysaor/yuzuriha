@@ -163,3 +163,45 @@ initial.pop()('delivered');
 assert.equal(flexible.acquire(0, 25), null);
 initial.forEach(release => release());
 assert.equal(flexible.active, 0);
+
+// Under peer pressure, stop renewing the fifth grant without revoking it.
+const elastic = new Admission('dynamic', { recoveryLimit: 'elastic' });
+elastic.acquire(0, 0)('deadline');
+const loans = Array.from({ length: 5 }, () => elastic.acquire(0, 1));
+const readers = Array.from({ length: 3 }, () => elastic.acquire(1, 2));
+assert.equal(elastic.active, 8);
+loans.pop()('cancelled');
+assert.equal(elastic.acquire(0, 3), null);
+readers.pop()('delivered');
+const backlog = new Waiting();
+backlog.add({ tenant: 0, id: 1, until: 80 });
+backlog.add({ tenant: 1, id: 2, until: 80 });
+const order = [];
+const accept = (job, release) => {
+  order.push(job.id);
+  (job.tenant ? readers : loans).push(release);
+};
+backlog.drain(elastic, 4, accept);
+assert.deepEqual(order, [2]);
+readers.pop()('delivered');
+backlog.add({ tenant: 1, id: 3, until: 80, waitUntil: 5 });
+backlog.drain(elastic, 5, (job, release) => {
+  if (job.id === 3) assert.equal(release, null);
+  else accept(job, release);
+});
+assert.deepEqual(order, [2, 1]);
+assert.equal(elastic.acquire(0, 6), null);
+assert.equal(backlog.length, 0);
+[...loans, ...readers].forEach(release => release());
+assert.equal(elastic.active, 0);
+
+// A stale queued peer must not prevent borrowing, even if the queue
+// still contains multiple entries when the scheduled deadline passes.
+const demand = new Waiting();
+demand.add({ tenant: 1, until: 10, waitUntil: 20 });
+demand.add({ tenant: 1, until: 20, waitUntil: 20 });
+demand.add({ tenant: 0, until: 20, waitUntil: 20 });
+assert.ok(demand.hasPeerDemand(9, 2));
+assert.equal(demand.hasPeerDemand(10, 2), false);
+assert.ok(demand.hasPeerDemand(10, 1));
+assert.equal(demand.hasPeerDemand(20, 1), false);

@@ -422,3 +422,53 @@ round recorded 15 peer deadline misses and a peer queue wait p99 of
 that phase. The data cannot establish the cause. Overall timely delivery
 was 12,707/15,000 with five slots and 12,713/15,000 with four. Keep the
 five-slot option experimental pending longer runs with isolated resources.
+
+## Peer demand during recovery
+
+Compare four, five and elastic recovery slots in two batches of three
+randomized rounds on the same five-phase trace. Elastic allows a fifth
+grant only when the peer has fewer than three active and unexpired
+queued requests combined. Count live requests even behind a borrower.
+Leave existing grants alone. Resume borrowing on the next eligible drain
+when demand falls. Outside recovery all three policies behave alike.
+
+Require 1,350 timely skew responses, 750 for the recovering tenant and
+750 for the healthy peer in each of the stall and slow-consumer phases
+per batch. Check healthy peer stall p99 below 20 ms every round. Compare
+recovery p99 and median round p99 for timely responses. Preserve every
+outcome including late replies.
+
+```sh
+make load-node-elastic > elastic.jsonl
+node bench/workers/load/report.mjs --node-elastic < elastic.jsonl
+for file in node-elastic node-elastic-repeat; do
+  gzip -dc "bench/workers/load/$file.jsonl.gz" | node bench/workers/load/report.mjs --node-elastic
+done
+```
+
+The [first batch](node-elastic.jsonl.gz) and [repeat](node-elastic-repeat.jsonl.gz)
+used Node 24.21.0 on macOS arm64 (Apple M3 Max, 14 cores, 36 GiB) with
+the changes on top of `bea87f3` and no enforced CPU or memory quotas.
+Each row covers 7,500 requests. Overall is the median round p99 of
+timely responses. Recovery and stall peer show the range of round p99s
+for the respective target tenant. Times are in ms.
+
+| Batch | Cap | Overall | Recovery | Stall peer | Delivered | Deadline | Cancelled | Rejected |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 4 | 63.18 | 89.13–91.22 | 11.80–23.70 | 6379 | 519 | 175 | 427 |
+| First | 5 | 58.30 | 83.54–85.48 | 11.92–27.62 | 6375 | 519 | 177 | 429 |
+| First | Elastic | 53.60 | 86.14–86.77 | 11.96–29.12 | 6374 | 519 | 176 | 431 |
+| Repeat | 4 | 54.74 | 89.07–91.64 | 11.77–12.16 | 6378 | 519 | 175 | 428 |
+| Repeat | 5 | 64.35 | 83.67–84.27 | 11.87–12.31 | 6377 | 519 | 176 | 428 |
+| Repeat | Elastic | 52.79 | 82.84–85.57 | 12.00–13.98 | 6374 | 519 | 175 | 432 |
+
+All three policies met the four delivery targets. Each missed the
+20 ms stall peer target in one of six rounds. For elastic, request
+1121 in the first batch's second round took 29.12 ms with less than
+0.01 ms of admission wait. The trace cannot attribute the remaining
+delay. Elastic skew p99 also reached 49.95 ms in the repeat. The
+previous slow-phase peer misses did not recur even with five slots,
+so these runs cannot establish that elastic prevented them. Elastic
+had the lowest overall median p99 in both batches but delivered 12,748
+of 15,000 requests across all phases versus 12,757 with four slots and
+12,752 with five. Keep it experimental in the Node fixture.

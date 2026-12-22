@@ -10,8 +10,8 @@ if (isMainThread) {
   const queued = flag?.startsWith('--') === true && usesQueue(flag.slice(2));
   assert.ok(queued || [undefined, '--guard', '--fixed', '--dynamic'].includes(flag));
   const policy = queued || flag === '--dynamic' ? 'dynamic' : flag ? 'fixed' : 'shared';
-  const recoveryLimit = flag === '--five' ? 5 : flag === '--reserved' ? 4 : 0;
-  const recover = recoveryLimit > 0 || flag === '--recovery';
+  const recoveryLimit = new Map([['--five', 5], ['--reserved', 4], ['--elastic', 'elastic']]).get(flag) ?? 0;
+  const recover = recoveryLimit !== 0 || flag === '--recovery';
   const worker = new Worker(new URL(import.meta.url), {
     stdin: true, stdout: true,
     workerData: {
@@ -91,7 +91,7 @@ if (isMainThread) {
       drain();
       const now = performance.now();
       if (now >= job.until) return reply(id, 'deadline', now - start);
-      const release = slots.acquire(tenant, now);
+      const release = slots.acquire(tenant, now, waiting);
       if (release) return dispatch(job, release, now);
       job.waitUntil = workerData.pressure
         ? slots.waitUntil(tenant, start, job.until)

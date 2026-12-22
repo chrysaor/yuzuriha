@@ -9,9 +9,9 @@ export class Admission {
   #window = null;
 
   constructor(policy, { recover = false, recoveryLimit = 0 } = {}) {
-    if (![0, 4, 5].includes(recoveryLimit)) throw Error('unknown recovery limit');
+    if (![0, 4, 5, 'elastic'].includes(recoveryLimit)) throw Error('unknown recovery limit');
     this.#recoveryLimit = recoveryLimit;
-    this.#recover = recover || recoveryLimit > 0;
+    this.#recover = recover || recoveryLimit !== 0;
     if (!['shared', 'fixed', 'dynamic'].includes(policy)) throw Error('unknown policy');
     this.#policy = policy;
   }
@@ -29,12 +29,16 @@ export class Admission {
     return tenant === 0 && !this.#window && this.#slow(start) ? Math.min(until, start + 5) : until;
   }
 
-  acquire(tenant, now) {
+  acquire(tenant, now, waiting) {
     if (this.#active >= 8) return null;
     if (tenant === 0 && this.#first.size >= 4) {
       if (this.#policy === 'fixed') return null;
       if (this.#window && this.#recoveryLimit) {
-        if (this.#first.size >= this.#recoveryLimit) return null;
+        if (this.#recoveryLimit === 'elastic') {
+          if (this.#first.size >= 5) return null;
+          const peers = this.#active - this.#first.size;
+          if (peers >= 3 || waiting?.hasPeerDemand(now, 3 - peers)) return null;
+        } else if (this.#first.size >= this.#recoveryLimit) return null;
       } else if (this.#slow(now)) return null;
     }
     // Unique even when multiple grants share a timestamp.
@@ -72,11 +76,21 @@ export class Waiting {
     return true;
   }
 
+  // Include live waiters behind a borrower, even before their turn in FIFO.
+  hasPeerDemand(now, needed) {
+    if (this.#counts[1] < needed) return false;
+    for (const job of this.#jobs) {
+      if (job.tenant !== 1 || now >= job.until || now >= job.waitUntil) continue;
+      if (--needed === 0) return true;
+    }
+    return false;
+  }
+
   drain(slots, now, dispatch) {
     for (let i = 0; i < this.#jobs.length;) {
       const job = this.#jobs[i];
       const expired = now >= job.until || now >= job.waitUntil;
-      const release = expired ? null : slots.acquire(job.tenant, now);
+      const release = expired ? null : slots.acquire(job.tenant, now, this);
       if (!expired && !release) {
         i++;
         continue;
