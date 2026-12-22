@@ -2,9 +2,10 @@
 //! Tenant and upstream IDs are stable indices assigned by the trusted host.
 use crate::Failure;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     future::Future,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::{
     sync::oneshot,
@@ -26,7 +27,22 @@ pub struct Tenant {
     pub routes: Vec<usize>,
 }
 
-/// A policy rejected by [`AdaptivePool::new`].
+/// Tenant-wide borrowing policy for [`AdaptivePool::with_policies`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TenantPolicy {
+    /// Keep the configured [`Tenant::max`] regardless of grant age.
+    #[default]
+    Fixed,
+    /// Allow borrowing up to [`Tenant::max`] while all grants are young.
+    /// When any grant reaches the threshold, limit new admissions to
+    /// [`Tenant::base`] until all slow grants leave. Existing work continues.
+    Dynamic {
+        /// Positive age measured from reservation, including time unpolled.
+        slow_after: Duration,
+    },
+}
+
+/// A policy rejected at pool construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigError {
     /// Missing tenants or upstreams, or a zero pool or upstream limit.
@@ -89,6 +105,26 @@ struct Account {
     used: usize,
     by_route: Vec<usize>,
     queue: VecDeque<Waiting>,
+    ages: Option<Box<GrantAges>>,
+}
+
+struct GrantAges {
+    slow_after: Duration,
+    // Multiple grants can share an instant, particularly under paused time.
+    starts: BTreeMap<Instant, usize>,
+}
+
+impl Account {
+    fn limit(&self, now: Instant) -> usize {
+        if let Some(ages) = &self.ages {
+            if let Some((&oldest, _)) = ages.starts.first_key_value() {
+                if now.saturating_duration_since(oldest) >= ages.slow_after {
+                    return self.cfg.base;
+                }
+            }
+        }
+        self.cfg.max
+    }
 }
 
 struct State {
@@ -100,7 +136,7 @@ struct State {
     cursor: usize,
     next_id: u64,
     // Tracks a promoted ticket even if its receiver is concurrently dropped.
-    promoted: HashSet<u64>,
+    promoted: HashMap<u64, Instant>,
     waiting: usize,
 }
 
@@ -108,8 +144,12 @@ struct Ticket {
     pool: AdaptivePool,
     tenant: usize,
     upstream: usize,
-    // None for the direct path. Some for a queued or promoted call.
-    id: Option<u64>,
+    grant: Grant,
+}
+
+enum Grant {
+    Direct(Instant),
+    Queued(u64),
 }
 
 impl AdaptivePool {
@@ -119,13 +159,40 @@ impl AdaptivePool {
         upstream_limits: Vec<usize>,
         configs: Vec<Tenant>,
     ) -> Result<Self, ConfigError> {
+        Self::build(
+            limit,
+            upstream_limits,
+            configs.into_iter().map(|cfg| (cfg, TenantPolicy::Fixed)),
+        )
+    }
+
+    /// Select a fixed or dynamic cap per tenant. Dynamic tenants require
+    /// positive base and slow_after values, else [`ConfigError::InvalidTenant`].
+    /// The policy applies across all routes. Queue wait does not age a grant.
+    /// Admission and promotion check age without a background task.
+    ///
+    /// Dynamic tenants track one timestamp per distinct active grant time.
+    /// A slow grant limits new work without interrupting any outstanding call.
+    pub fn with_policies(
+        limit: usize,
+        upstream_limits: Vec<usize>,
+        configs: Vec<(Tenant, TenantPolicy)>,
+    ) -> Result<Self, ConfigError> {
+        Self::build(limit, upstream_limits, configs.into_iter())
+    }
+
+    fn build(
+        limit: usize,
+        upstream_limits: Vec<usize>,
+        configs: impl ExactSizeIterator<Item = (Tenant, TenantPolicy)>,
+    ) -> Result<Self, ConfigError> {
         let n = upstream_limits.len();
-        if limit == 0 || n == 0 || upstream_limits.contains(&0) || configs.is_empty() {
+        if limit == 0 || n == 0 || upstream_limits.contains(&0) || configs.len() == 0 {
             return Err(ConfigError::EmptyOrZero);
         }
         let mut remaining = limit;
         let mut tenants = Vec::with_capacity(configs.len());
-        for (i, cfg) in configs.into_iter().enumerate() {
+        for (i, (cfg, policy)) in configs.enumerate() {
             if cfg.max == 0
                 || cfg.max > limit
                 || cfg.base > cfg.max
@@ -134,11 +201,24 @@ impl AdaptivePool {
             {
                 return Err(ConfigError::InvalidTenant(i));
             }
+            let ages = match policy {
+                TenantPolicy::Fixed => None,
+                TenantPolicy::Dynamic { slow_after } => {
+                    if slow_after.is_zero() || cfg.base == 0 {
+                        return Err(ConfigError::InvalidTenant(i));
+                    }
+                    Some(Box::new(GrantAges {
+                        slow_after,
+                        starts: BTreeMap::new(),
+                    }))
+                }
+            };
             remaining = remaining
                 .checked_sub(cfg.base)
                 .ok_or(ConfigError::OvercommittedBases)?;
             tenants.push(Account {
                 cfg,
+                ages,
                 used: 0,
                 by_route: vec![0; n],
                 queue: VecDeque::new(),
@@ -152,7 +232,7 @@ impl AdaptivePool {
             tenants,
             cursor: 0,
             next_id: 0,
-            promoted: HashSet::new(),
+            promoted: HashMap::new(),
             waiting: 0,
         }))))
     }
@@ -236,17 +316,17 @@ impl AdaptivePool {
         if *cap == 0 {
             return Err(AdmissionError::Disabled);
         }
-        let ticket = |id| Ticket {
+        let ticket = |grant| Ticket {
             pool: self.clone(),
             tenant,
             upstream,
-            id,
+            grant,
         };
         // Every release fills eligible queued work while holding this same lock.
         // A new feasible job can therefore bypass only currently blocked routes.
-        if s.can_run(tenant, upstream) {
-            s.reserve(tenant, upstream);
-            return Ok((ticket(None), None));
+        if s.can_run(tenant, upstream, now) {
+            s.reserve(tenant, upstream, now);
+            return Ok((ticket(Grant::Direct(now)), None));
         }
 
         let a = &s.tenants[tenant];
@@ -263,21 +343,24 @@ impl AdaptivePool {
             wake,
         });
         s.waiting += 1;
-        Ok((ticket(Some(id)), Some(receiver)))
+        Ok((ticket(Grant::Queued(id)), Some(receiver)))
     }
 }
 
 impl State {
-    fn can_run(&self, t: usize, u: usize) -> bool {
+    fn can_run(&self, t: usize, u: usize, now: Instant) -> bool {
         let a = &self.tenants[t];
         self.active < self.limit
-            && a.used < a.cfg.max
+            && a.used < a.limit(now)
             && self.upstream_used[u] < self.upstream_limits[u]
             && a.by_route[u] < a.cfg.routes[u]
     }
 
-    fn reserve(&mut self, t: usize, u: usize) {
-        debug_assert!(self.can_run(t, u));
+    fn reserve(&mut self, t: usize, u: usize, now: Instant) {
+        debug_assert!(self.can_run(t, u, now));
+        if let Some(ages) = &mut self.tenants[t].ages {
+            *ages.starts.entry(now).or_default() += 1;
+        }
         self.active += 1;
         self.upstream_used[u] += 1;
         self.tenants[t].used += 1;
@@ -312,7 +395,7 @@ impl State {
         for offset in 0..n {
             let t = (self.cursor + offset) % n;
             let a = &self.tenants[t];
-            if a.queue.is_empty() || a.used >= a.cfg.max {
+            if a.queue.is_empty() || a.used >= a.limit(now) {
                 continue;
             }
             // FIFO among eligible jobs. A stalled API cannot block another
@@ -320,7 +403,7 @@ impl State {
             let pos = a
                 .queue
                 .iter()
-                .position(|w| w.deadline > now && self.can_run(t, w.upstream));
+                .position(|w| w.deadline > now && self.can_run(t, w.upstream, now));
             if let Some(i) = pos {
                 if best
                     .map(|(other, _)| self.prefers(t, other))
@@ -336,14 +419,15 @@ impl State {
     fn dispatch(&mut self) -> Vec<oneshot::Sender<()>> {
         let mut notifications = Vec::new();
         while self.waiting > 0 && self.active < self.limit {
-            let Some((t, i)) = self.choose(Instant::now()) else {
+            let now = Instant::now();
+            let Some((t, i)) = self.choose(now) else {
                 break;
             };
             let job = self.tenants[t].queue.remove(i).unwrap();
             self.waiting -= 1;
-            self.reserve(t, job.upstream);
+            self.reserve(t, job.upstream, now);
             self.cursor = (t + 1) % self.tenants.len();
-            self.promoted.insert(job.id);
+            self.promoted.insert(job.id, now);
             notifications.push(job.wake);
         }
         notifications
@@ -355,15 +439,26 @@ impl Drop for Ticket {
         let mut s = self.pool.0.lock().unwrap();
         let t = self.tenant;
         let u = self.upstream;
-        if let Some(id) = self.id {
-            if !s.promoted.remove(&id) {
-                // A cancelled queued ticket never owned a running slot.
-                let pos = s.tenants[t].queue.iter().position(|w| w.id == id).unwrap();
-                let stale = s.tenants[t].queue.remove(pos);
-                s.waiting -= 1;
-                drop(s);
-                drop(stale); // dropping a sender can invoke a waker
-                return;
+        let start = match self.grant {
+            Grant::Direct(start) => start,
+            Grant::Queued(id) => match s.promoted.remove(&id) {
+                Some(start) => start,
+                None => {
+                    // A cancelled queued ticket never owned a running slot.
+                    let pos = s.tenants[t].queue.iter().position(|w| w.id == id).unwrap();
+                    let stale = s.tenants[t].queue.remove(pos);
+                    s.waiting -= 1;
+                    drop(s);
+                    drop(stale); // dropping a sender can invoke a waker
+                    return;
+                }
+            },
+        };
+        if let Some(ages) = &mut s.tenants[t].ages {
+            let count = ages.starts.get_mut(&start).unwrap();
+            *count -= 1;
+            if *count == 0 {
+                ages.starts.remove(&start);
             }
         }
         s.active -= 1;

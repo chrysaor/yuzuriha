@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add `AdaptivePool::with_policies` to select fixed or dynamic borrowing
+  per tenant. Existing constructors retain the fixed maximum.
+
 ## 0.1.0 — 2026-12-22
 
 Initial release of the Tokio admission library. Requires Rust 1.85 or

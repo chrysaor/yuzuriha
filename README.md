@@ -56,6 +56,35 @@ signals, so you can reproduce the handoff without a network.
 Create one pool and clone it across workers. Each new pool has an independent
 budget. Use `Pool::try_new` and `try_lane` for limits read from configuration.
 
+### Choose how a tenant borrows slots
+
+On the main branch, `AdaptivePool::with_policies` accepts a policy per
+tenant. This API is unreleased. `AdaptivePool::new` keeps its existing
+behavior, equivalent to `TenantPolicy::Fixed` for every tenant.
+
+```rust
+use std::time::Duration;
+use yuzuriha::{AdaptivePool, Tenant, TenantPolicy};
+
+let tenant = Tenant { base: 4, max: 8, weight: 1, queue: 0, routes: vec![8] };
+let policy = TenantPolicy::Dynamic { slow_after: Duration::from_millis(20) };
+let pool = AdaptivePool::with_policies(8, vec![8], vec![
+    (tenant.clone(), policy),
+    (tenant, TenantPolicy::Fixed),
+])?;
+# Ok::<(), yuzuriha::ConfigError>(())
+```
+
+Both tenants can initially borrow up to eight slots. If any grant for
+the first tenant reaches 20 ms, it can only get a new slot while below
+four active calls. Existing calls keep their slots. Borrowing resumes
+when no grant is that old. The second tenant always keeps its configured
+maximum. Set `max` to four for a permanent four-slot ceiling.
+
+Choose a threshold above normal slot holding time. The example uses
+20 ms for a synthetic 10 ms operation. Unpolled grants count toward age,
+queued time does not. The rule covers every route of the tenant.
+
 ## Start with a fixed limit
 
 Use a lane when a dependency has a fixed concurrency budget. Keep the lane

@@ -91,8 +91,8 @@ worker-smoke worker-sample:
 cgroup-check:
 	sh verification/cgroup.sh
 
-.PHONY: load-smoke load-sample load-protection
-load-smoke load-sample load-protection:
+.PHONY: load-smoke load-sample load-protection load-policy
+load-smoke load-sample load-protection load-policy:
 	@node bench/workers/load/check.mjs
 	@cargo build --locked --release --manifest-path bench/Cargo.toml --bin warm
 	@node bench/workers/load/policy-check.mjs

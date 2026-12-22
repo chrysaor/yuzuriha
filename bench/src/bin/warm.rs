@@ -9,7 +9,7 @@ use tokio::{
     task::JoinSet,
     time::{Duration, Instant, sleep, timeout_at},
 };
-use yuzuriha::{AdaptivePool, AdmissionError, Failure, Tenant};
+use yuzuriha::{AdaptivePool, AdmissionError, Failure, Tenant, TenantPolicy};
 
 const CAP: usize = 8;
 
@@ -46,7 +46,15 @@ fn report(id: usize, result: Result<usize, Failure<()>>) {
 async fn main() {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
-    let guard = std::env::args().nth(2).as_deref() == Some("--guard");
+    let flag = std::env::args().nth(2);
+    let policy = match flag.as_deref() {
+        None | Some("--guard" | "--fixed") => TenantPolicy::Fixed,
+        Some("--dynamic") if mode == "adaptive" => TenantPolicy::Dynamic {
+            slow_after: Duration::from_millis(20),
+        },
+        _ => panic!("unsupported policy"),
+    };
+    let guard = flag.is_some() && policy == TenantPolicy::Fixed;
     let cfg = Tenant {
         base: CAP / 2,
         max: CAP,
@@ -58,7 +66,12 @@ async fn main() {
     if guard {
         first.max = CAP / 2;
     }
-    let pool = AdaptivePool::new(CAP, vec![CAP], vec![first, cfg]).unwrap();
+    let pool = AdaptivePool::with_policies(
+        CAP,
+        vec![CAP],
+        vec![(first, policy), (cfg, TenantPolicy::Fixed)],
+    )
+    .unwrap();
     let first_slots = Arc::new(Semaphore::new(CAP / 2));
     let slots = Arc::new(Semaphore::new(CAP));
     let mut jobs = JoinSet::new();

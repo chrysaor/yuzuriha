@@ -5,13 +5,21 @@ import { checkSamples, trace, modes, phases, summarize } from './trace.mjs';
 
 const rows = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 const jobs = trace(500, 2);
-const protection = process.argv[2] === '--protection';
+const comparison = process.argv[2] === '--policy';
+const protection = comparison || process.argv[2] === '--protection';
 const policies = protection ? [false, true] : [false];
-assert.equal(rows.length, 3 * modes.length * policies.length);
-const groups = modes.flatMap(mode => policies.map(guard => ({
-  name: guard ? mode + '-guard' : mode,
-  group: rows.filter(row => row.mode === mode && (protection ? row.guard === guard : !row.guard)),
-})));
+const groups = comparison
+  ? ['shared', 'fixed', 'dynamic'].map(name => ({
+      name,
+      group: rows.filter(row => row.mode === 'adaptive' && row.policy === name &&
+        row.guard === (name === 'fixed')),
+    }))
+  : modes.flatMap(mode => policies.map(guard => ({
+      name: guard ? mode + '-guard' : mode,
+      group: rows.filter(row => !row.policy && row.mode === mode &&
+        (protection ? row.guard === guard : !row.guard)),
+    })));
+assert.equal(rows.length, 3 * groups.length);
 for (const { name, group } of groups) {
   assert.deepEqual(group.map(row => row.round), [1, 2, 3]);
   for (const row of group) {

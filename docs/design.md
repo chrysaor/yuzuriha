@@ -14,6 +14,20 @@ process limit, tenant maximum, upstream maximum and tenant/upstream maximum.
 The sum of base values cannot exceed the process limit. Incompatible route caps
 can still keep a tenant below its base. No new call preempts an existing call.
 
+A tenant can use a fixed maximum or opt into a dynamic maximum. For
+dynamic tenants, track the oldest outstanding grant using an ordered
+map of reservation times with counts for equal times. Check its age at
+admission and promotion. Once it reaches the configured threshold, use
+the positive base as the ceiling for new grants. The configured maximum
+still holds. No timer is required. Time alone can only tighten the limit,
+and releasing a grant triggers dispatch after removing its timestamp.
+A single slow route can restrict borrowing on all routes of that tenant.
+
+Dynamic tracking takes O(log n) time for insertion and removal and O(n)
+storage for n distinct active grant times. Fixed tenants skip this map.
+Tickets and the promoted-ticket table retain reservation timestamps
+so cancellation before the next poll can remove the correct grant.
+
 On release, pick the earliest feasible job from each waiting tenant. Prefer the
 tenants below base, minimizing (active + 1) / base in that group. Otherwise
 minimize (active - base + 1) / weight. Rotate ties. The Rust implementation

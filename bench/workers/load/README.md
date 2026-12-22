@@ -154,3 +154,43 @@ requests across all phases without the cap and 5,844 with it. These
 results support testing policies that let healthy traffic borrow spare
 capacity. They do not establish an overall throughput or memory saving.
 The Rust processes ran native logic while Node hosted V8.
+
+## Fixed and dynamic tenant limits
+
+Run `make load-policy > policy.jsonl` and
+`node bench/workers/load/report.mjs --policy < policy.jsonl`.
+Compare three configurations of the same native AdaptivePool service
+in randomized order over three rounds. Keep the workload, resource
+probes and tenant-one configuration from the protection experiment.
+
+- Shared allows tenant zero to take eight grants throughout the run.
+- Fixed uses a maximum of four throughout the run.
+- Dynamic permits eight until any tenant-zero grant reaches 20 ms.
+  At that point new admissions are capped at four until the last aged
+  grant leaves. The threshold is twice the synthetic 10 ms lookup time.
+  It includes the slow consumer's delay and uses no scenario information.
+
+Measure tenant-one success during stalls and tenant-zero success in
+skew. Retain every phase and all rounds, including the transition into
+a stall when previously borrowed slots can remain occupied.
+
+### Policy results
+
+The [raw trace](policy.jsonl.gz) includes 22,500 outcomes and 180
+in-trace RSS samples. Recompute it with
+`gzip -dc bench/workers/load/policy.jsonl.gz | node bench/workers/load/report.mjs --policy`.
+Base commit c70cb42 plus this policy change, same M3 Max host,
+toolchains and uncontrolled background load as above. Each row counts
+timely successes across three rounds. Only tenant zero changes policy.
+
+| Tenant-zero cap | Tenant one during stall / 750 | Tenant zero during skew / 1,350 | Tenant one during slow consumption / 750 | Total / 7,500 |
+| --- | ---: | ---: | ---: | ---: |
+| Shared 8 | 468 | 1,348 | 664 | 5,971 |
+| Fixed 4 | 749 | 956 | 750 | 5,843 |
+| Dynamic 4–8 | 750 | 1,350 | 731 | 6,255 |
+
+Dynamic preserved borrowing in skew and protected the peer during
+stalls in this trace. Fixed delivered more peer requests during slow
+consumption. The 20 ms threshold cannot reserve capacity in advance.
+Choose a fixed maximum if a peer needs headroom from the first arrival.
+No deadline, fairness or speedup guarantee follows from three rounds.

@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { checkSamples, budget, modes, phases, trace, summarize } from './trace.mjs';
 
 const smoke = process.argv[2] === '--smoke';
-const protection = process.argv[2] === '--protection';
+const comparison = process.argv[2] === '--policy';
+const protection = comparison || process.argv[2] === '--protection';
 assert.ok(smoke || protection || process.argv[2] === '--sample');
 const count = smoke ? 24 : 500;
 const interval = 2;
@@ -35,7 +36,7 @@ async function resident(pid, start) {
 }
 
 async function trial(mode, row) {
-  const flags = row.guard ? ['--guard'] : [];
+  const flags = row.policy === 'dynamic' ? ['--dynamic'] : row.guard ? ['--fixed'] : [];
   const child = mode === 'node'
     ? spawn(process.execPath, [path('node.mjs'), ...flags])
     : spawn(path('../../target/release/warm'), [mode, ...flags]);
@@ -103,13 +104,15 @@ async function trial(mode, row) {
 }
 
 for (let round = 1; round <= (smoke ? 1 : 3); round++) {
-  const order = modes.flatMap(mode => (protection ? [false, true] : [false]).map(guard => ({ mode, guard })));
+  const order = comparison
+    ? ['shared', 'fixed', 'dynamic'].map(policy => ({ mode: 'adaptive', policy, guard: policy === 'fixed' }))
+    : modes.flatMap(mode => (protection ? [false, true] : [false]).map(guard => ({ mode, guard })));
   for (let i = order.length - 1; i > 0; i--) {
     const j = randomInt(i + 1);
     [order[i], order[j]] = [order[j], order[i]];
   }
-  for (const { mode, guard } of order) {
-    const row = { round, mode, guard, count, interval, sent: [], replies: [] };
+  for (const { mode, guard, policy } of order) {
+    const row = { round, mode, guard, policy, count, interval, sent: [], replies: [] };
     try {
       await trial(mode, row);
     } catch (error) {

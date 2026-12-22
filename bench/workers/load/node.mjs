@@ -5,7 +5,7 @@ import { Worker, isMainThread, workerData } from 'node:worker_threads';
 
 if (isMainThread) {
   const worker = new Worker(new URL(import.meta.url), {
-    stdin: true, stdout: true, workerData: { guard: process.argv.includes('--guard') },
+    stdin: true, stdout: true, workerData: { guard: process.argv.includes('--guard') || process.argv.includes('--fixed') },
   });
   process.stdin.pipe(worker.stdin);
   worker.stdout.pipe(process.stdout);
