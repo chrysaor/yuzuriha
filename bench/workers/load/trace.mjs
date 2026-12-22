@@ -68,6 +68,8 @@ export function profile(flag) {
     case '--node-queue': return { service: 'node', selected: ['dynamic', 'queued'] };
     case '--node-policy': return { service: 'node', selected: ['shared', 'fixed', 'dynamic'] };
     case '--policy': return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'] };
+    case '--limited-smoke': return { limited: true, rounds: 1 };
+    case '--limited': return { limited: true, rounds: 20 };
     case '--paired': return { rounds: 20 };
     case '--sample': case '--protection': case '--smoke': case undefined: return {};
     default: throw Error('unknown measurement profile');

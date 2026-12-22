@@ -3,6 +3,7 @@
 verify: fmt clippy test doc shift scheduler-smoke typescript-check
 	node bench/workers/load/check.mjs
 	gzip -dc bench/workers/load/paired.jsonl.gz | node bench/workers/load/report.mjs --paired > /dev/null
+	gzip -dc bench/workers/load/limited.jsonl.gz | node bench/workers/load/report.mjs --limited > /dev/null
 
 fmt:
 	cargo fmt --all --check
@@ -116,6 +117,11 @@ $(LOAD_TARGETS):
 	@cargo build --locked --release --manifest-path bench/Cargo.toml --bin warm
 	@node bench/workers/load/policy-check.mjs
 	@node bench/workers/load/run.mjs --$(patsubst load-%,%,$@)
+
+.PHONY: load-limited load-limited-smoke
+load-limited load-limited-smoke:
+	@node bench/workers/load/check.mjs
+	@sh bench/workers/load/limited.sh --$(patsubst load-%,%,$@)
 
 .PHONY: engine-cgroup-check
 engine-cgroup-check:

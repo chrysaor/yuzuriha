@@ -79,12 +79,19 @@ if (isMainThread) {
   }
 
   const lines = createInterface({ input: process.stdin });
+  let calibrated = false;
   lines.on('line', line => {
+    if (line === 'clock') {
+      calibrated = true;
+      console.log('clock', Math.floor(performance.now()));
+      return;
+    }
     const [id, owner, kind, due] = line.split(' ');
     const tenant = Number(owner);
     assert.ok(tenant === 0 || tenant === 1);
     const start = performance.now();
-    const remaining = Math.min(100, Number(due) - Date.now());
+    const now = calibrated ? Math.floor(start) : Date.now();
+    const remaining = Math.min(100, Number(due) - now);
     if (remaining <= 0) return reply(id, 'deadline', 0);
     const job = { id: Number(id), tenant, kind, start, until: start + remaining };
     if (workerData.queued) {

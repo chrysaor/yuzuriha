@@ -1,13 +1,14 @@
 // Recompute every local sample from replies, including late deliveries.
 import { median, pairedRatio } from './paired.mjs';
+import { checkRun } from './limited.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { usesQueue, profile, checkSamples, trace, modes, phases, summarize } from './trace.mjs';
 
 const rows = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 const jobs = trace(500, 2);
-const paired = process.argv[2] === '--paired';
-const { selected, service, rounds = 3 } = profile(process.argv[2]);
+const paired = ['--paired', '--limited'].includes(process.argv[2]);
+const { selected, service, limited, rounds = 3 } = profile(process.argv[2]);
 const comparison = selected !== undefined;
 const protection = comparison || process.argv[2] === '--protection';
 const policies = protection ? [false, true] : [false];
@@ -23,7 +24,9 @@ const groups = comparison
         (protection ? row.guard === guard : !row.guard)),
     })));
 assert.equal(rows.length, rounds * groups.length);
-if (paired) {
+if (limited) checkRun(rows);
+else assert.ok(rows.every(row => row.image === undefined));
+if (paired || limited) {
   for (const [i, row] of rows.entries()) {
     assert.equal(row.round, Math.floor(i / modes.length) + 1);
     assert.equal(row.guard, false);
@@ -76,6 +79,12 @@ for (const { name, group } of groups) {
   const range = [Math.min(...rates), median(rates), Math.max(...rates)];
   const p99 = group.map(row => row.total.p99_ms);
   const sum = field => group.reduce((n, row) => n + row.total[field], 0);
+  if (limited) {
+    const cpu = median(group.map(row => row.after.cpu_s - row.before.cpu_s));
+    const rss = median(group.map(row => row.after.rss_kib));
+    console.log(name, 'median delivered/s/core', median(rates).toFixed(2),
+      'median cgroup CPU seconds', cpu.toFixed(3), 'median end RSS KiB', rss);
+  }
   console.log(name, 'min/median/max', range.map(n => n.toFixed(2)).join('/'),
     'median p99 ms', p99.includes(null) ? 'undefined' : median(p99).toFixed(2),
     'delivered/deadline/cancelled/rejected',
@@ -88,7 +97,7 @@ for (const { name, group } of groups) {
     });
     const delivered = byTenant.map(rounds => rounds.map(r => r.delivered));
     console.log(phase, 'delivered per round by tenant', JSON.stringify(delivered));
-    if (paired) {
+    if (paired || limited) {
       const latency = group.map(row => row.phases[phase].p99_ms);
       console.log(name, phase, 'successful p99 ms by round', JSON.stringify(latency));
       const counts = ['delivered', 'deadline', 'cancelled', 'rejected']
@@ -130,7 +139,7 @@ if (paired) {
   const byMode = new Map(groups.map(({ name, group }) => [name, group]));
   for (const baseline of ['tokio', 'node']) {
     const ratio = pairedRatio(byMode.get('adaptive'), byMode.get(baseline));
-    console.log('local delivered/s ratio adaptive /', baseline,
+    console.log(limited ? 'limited delivered/s/core ratio adaptive /' : 'local delivered/s ratio adaptive /', baseline,
       ratio ? JSON.stringify(ratio) : 'undefined (zero baseline)');
   }
 }

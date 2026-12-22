@@ -1,3 +1,4 @@
+import { checkRun } from './limited.mjs';
 import { median, pairedRatio } from './paired.mjs';
 import { Admission, Waiting } from './admission.mjs';
 // Validate the entire run before publishing a phase count.
@@ -222,3 +223,24 @@ assert.throws(() => pairedRatio(twice, [...series.slice(0, -1), series[0]]));
 const zeros = twice.map((r, i) => i < 10 ? { ...r, delivered_s: 0 } : r);
 assert.deepEqual(pairedRatio(zeros, series), { median: 1, ci95: [0, 2] });
 assert.equal(pairedRatio(series, zeros), null);
+
+// Never pool measurements from different quota, clock or artifact settings.
+const limits = { cpu: '100000 100000', memory: '268435456', swap: '0', pids: '64' };
+const point = { limits, cpu_s: 0, rss_kib: 1024 };
+const clockProbe = { offset_ms: 99, rtt_ms: 1 };
+const fixture = {
+  clockBasis: 'monotonic', image: 'sha256:' + 'a'.repeat(64), warm_sha256: 'b'.repeat(64),
+  before: point, after: point, clockStart: clockProbe, clockEnd: clockProbe,
+};
+checkRun([fixture, fixture]);
+for (const change of [{ cpu: 'max 100000' }, { swap: 'max' }, { memory: 'max' }, { pids: '32' }]) {
+  const invalid = { ...point, limits: { ...limits, ...change } };
+  for (const field of ['before', 'after']) {
+    assert.throws(() => checkRun([{ ...fixture, [field]: invalid }]));
+  }
+}
+for (const change of [
+  { image: 'sha256:' + 'c'.repeat(64) }, { warm_sha256: 'd'.repeat(64) },
+  { clockStart: { ...clockProbe, rtt_ms: 6 } }, { clockEnd: { ...clockProbe, offset_ms: 105 } },
+  { clockBasis: undefined }, { clockEnd: undefined }, { before: { ...point, rss_kib: 0 } },
+]) assert.throws(() => checkRun([fixture, { ...fixture, ...change }]));

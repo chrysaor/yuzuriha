@@ -1,3 +1,4 @@
+import { checkClocks, clock, container } from './limited.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -9,10 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { usesQueue, profile, checkSamples, budget, modes, phases, trace, summarize } from './trace.mjs';
 
 const smoke = process.argv[2] === '--smoke';
-const { selected, service, rounds = smoke ? 1 : 3 } = profile(process.argv[2]);
+const { selected, service, limited, rounds = smoke ? 1 : 3 } = profile(process.argv[2]);
 const comparison = selected !== undefined;
 const protection = comparison || process.argv[2] === '--protection';
-assert.ok(smoke || protection || process.argv[2] === '--paired' || process.argv[2] === '--sample');
+assert.ok(smoke || limited || protection || process.argv[2] === '--paired' || process.argv[2] === '--sample');
 const count = smoke ? 24 : 500;
 const interval = 2;
 const jobs = trace(count, interval);
@@ -39,9 +40,10 @@ async function resident(pid, start) {
 async function trial(mode, row) {
   const queued = usesQueue(row.policy);
   const flags = queued || row.policy === 'dynamic' ? ['--' + row.policy] : row.guard ? ['--fixed'] : [];
-  const child = mode === 'node'
+  const worker = limited ? container(mode, row) : null;
+  const child = worker?.child ?? (mode === 'node'
     ? spawn(process.execPath, [path('node.mjs'), ...flags])
-    : spawn(path('../../target/release/warm'), [mode, ...flags]);
+    : spawn(path('../../target/release/warm'), [mode, ...flags]));
   child.stderr.pipe(process.stderr);
   const closed = once(child, 'close').catch(() => [null, 'spawn failed']);
   child.stdin.on('error', () => child.kill('SIGKILL'));
@@ -50,11 +52,17 @@ async function trial(mode, row) {
     const lines = createInterface({ input: child.stdout });
     const stream = lines[Symbol.asyncIterator]();
     assert.equal((await stream.next()).value, 'ready');
-    child.stdin.write('999998 0 normal ' + (Date.now() + budget) + '\n');
+    if (worker) {
+      row.before = worker.sample();
+      row.clockStart = await clock(child, stream);
+    }
+    const offset = row.clockStart?.offset_ms ?? 0;
+    const serviceTime = now => worker ? Math.round(now + offset) : Date.now();
+    child.stdin.write('999998 0 normal ' + (serviceTime(performance.now()) + budget) + '\n');
     assert.match((await stream.next()).value, queued ? /^999998 999999 \d+$/ : /^999998 999999$/);
-    row.before = sample(child.pid);
+    if (!worker) row.before = sample(child.pid);
     const start = performance.now();
-    const wall = Date.now();
+    const base = serviceTime(start);
     const probes = [];
     const receiving = (async () => {
       for await (const line of stream) {
@@ -67,7 +75,11 @@ async function trial(mode, row) {
         if (queued) assert.match(wait, /^\d+$/);
         row.replies.push({ id: Number(id), result, end, wait_us: queued ? Number(wait) : undefined });
         if (row.replies.length === jobs.length) {
-          row.after = sample(child.pid);
+          if (worker) {
+            row.clockEnd = await clock(child, stream);
+            checkClocks(row.clockStart, row.clockEnd);
+            row.after = worker.sample();
+          } else row.after = sample(child.pid);
           child.stdin.end();
         }
       }
@@ -84,7 +96,7 @@ async function trial(mode, row) {
         probes.push(resident(child.pid, start).catch(() => null));
       }
       row.sent.push(performance.now() - start);
-      child.stdin.write([job.id, job.tenant, job.kind, wall + job.scheduled + budget].join(' ') + '\n');
+      child.stdin.write([job.id, job.tenant, job.kind, base + job.scheduled + budget].join(' ') + '\n');
     }
     const error = await receiving;
     if (protection) {
@@ -106,6 +118,7 @@ async function trial(mode, row) {
     clearTimeout(timer);
     if (child.exitCode === null) child.kill('SIGKILL');
     await closed;
+    worker?.remove();
   }
 }
 

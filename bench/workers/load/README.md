@@ -74,6 +74,99 @@ sharing eight slots. The native Rust path runs no V8 actor. The load
 generator shared the host, background activity was uncontrolled and
 no CPU or memory quotas were enforced. Per-core qualification remains open.
 
+## Equal Docker limits
+
+Use a local Docker daemon with Linux cgroup v2, swap accounting and
+read-only bind mounts from this checkout. Supply full IDs of trusted
+local Rust and Node Alpine images for the same architecture. The examples
+below use the Linux arm64 IDs for Rust 1.100.0 and Node 26.14.0.
+Use Node 24 for the external load generator. Fetch the locked Cargo
+sources once if missing. The build and service containers have no network.
+
+```sh
+mkdir -p target
+cargo fetch --locked --manifest-path bench/Cargo.toml
+export RUST_IMAGE=sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33
+export NODE_IMAGE=sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb
+make load-limited-smoke > target/limited-smoke.jsonl
+node bench/workers/load/report.mjs --limited-smoke < target/limited-smoke.jsonl
+make load-limited > target/limited.jsonl
+node bench/workers/load/report.mjs --limited < target/limited.jsonl
+```
+
+The smoke target runs one full round. The main target uses the paired
+20-round schedule. In both cases each service starts in a fresh container
+using the same Node image and a read-only fixture directory. The service
+runs as UID 65534 with a read-only root filesystem, all capabilities
+dropped and privilege escalation disabled. Each run checks the following
+effective cgroup limits before warmup and after the final reply.
+
+| File | Required value |
+| --- | --- |
+| `cpu.max` | `100000 100000` (one CPU quota) |
+| `memory.max` | `268435456` (256 MiB) |
+| `memory.swap.max` | `0` |
+| `pids.max` | `64` |
+
+Elapsed time starts after warmup and includes the drain. With a one-core
+quota, delivered/s is also delivered/s per allocated core. CPU seconds
+come from the cgroup usage counter and include warmup and probe overhead.
+RSS comes from the service at PID 1 at both boundaries. The generator
+and Docker client run outside the service quota. VM scheduling and
+forwarding over the attached Docker pipes can still affect latency.
+
+The driver sends eight clock probes before warmup and eight after drain.
+The first probe switches the connection to monotonic time. The driver
+maps scheduled deadlines into the service's clock using the midpoint
+of the fastest exchange. Both minimum round trips and the change
+in offset must be at most 5 ms. This cannot detect every asymmetric
+delay or a transient clock change. The report rejects inconsistent
+image IDs, Rust binary hashes, cgroup limits or clock checks. Keep failed
+rows and do not combine them with a replacement round.
+
+Two earlier pilots used wall-clock deadlines. The [first pilot](limited-wall.jsonl.gz)
+completed all 60 trials but logged a shell error on teardown after a
+script edit during the run. In the [repeat](limited-drift.jsonl.gz),
+round 14 detected a 99 ms change in clock offset during the AdaptivePool
+trial. The driver exited with an error after retaining all 60 rows.
+Both files are diagnostic records. The current report requires monotonic
+clock metadata and excludes both pilots from its estimates.
+
+### Results under equal limits
+
+[Raw results](limited.jsonl.gz) from `fd389e0` plus this harness on an
+Apple M3 Max, Darwin 25.6.0 arm64, Node 24.21.0 generator, Colima with
+six virtual CPUs, Docker 29.5.2, cgroup v2 and the two images above.
+All six service orders occurred. The largest measured change in clock
+offset was 2 ms. All 150,000 arrivals had a validated terminal outcome.
+No failed or discarded trials in this run. Replay with
+`gzip -dc bench/workers/load/limited.jsonl.gz | node bench/workers/load/report.mjs --limited`.
+
+Each row gives medians across 20 rounds. The last column counts timely
+healthy-tenant deliveries out of 5,000 offers while tenant zero stalled.
+
+| Service | Delivered/s/core | Successful p99 ms | Cgroup CPU s | End RSS KiB | Healthy deliveries |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| AdaptivePool | 371.78 | 45.31 | 0.267 | 748 | 2,030 |
+| Tokio semaphore | 369.77 | 45.28 | 0.268 | 744 | 1,959 |
+| Node worker | 384.48 | 43.72 | 0.995 | 84,644 | 2,432 |
+
+| Service | Delivered | Deadline | Cancelled | Rejected |
+| --- | ---: | ---: | ---: | ---: |
+| AdaptivePool | 37,455 | 1,342 | 513 | 10,690 |
+| Tokio semaphore | 37,392 | 1,355 | 562 | 10,691 |
+| Node worker | 38,730 | 1,326 | 505 | 9,439 |
+
+The paired AdaptivePool throughput ratio was 1.004× relative to Tokio
+(95% interval 0.990–1.014) and 0.969× relative to Node (0.954–0.978).
+Node delivered more requests in this comparison. All three shared-slot
+services lost over half of healthy traffic during stalls. This five-second
+trace exercises synthetic lookup timers and immediate rejection with zero
+admission queue time. Rust runs native code while Node includes a JS
+worker and forwarding thread. The generator shares physical hardware
+with the VM. Sustained capacity, V8 resource efficiency and isolation
+under independent review remain open.
+
 ## Local reproduction
 
 Run from the root on a POSIX host with Node 24, the pinned Rust toolchain

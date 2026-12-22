@@ -76,6 +76,8 @@ async fn main() {
     let slots = Arc::new(Semaphore::new(CAP));
     let mut jobs = JoinSet::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let origin = Instant::now();
+    let mut calibrated = false;
     println!("ready");
     loop {
         let line = tokio::select! {
@@ -86,16 +88,27 @@ async fn main() {
             line = lines.next_line() => line.unwrap(),
         };
         let Some(line) = line else { break };
+        // Docker clock probes switch this connection to an elapsed-time
+        // coordinate. A wall-clock correction must not extend any deadline.
+        if line == "clock" {
+            calibrated = true;
+            println!("clock {}", origin.elapsed().as_millis());
+            continue;
+        }
+        let now = if calibrated {
+            origin.elapsed().as_millis()
+        } else {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        } as u64;
         let mut fields = line.split_whitespace();
         let id: usize = fields.next().unwrap().parse().unwrap();
         let tenant: usize = fields.next().unwrap().parse().unwrap();
         let kind = fields.next().unwrap().to_owned();
         let due: u64 = fields.next().unwrap().parse().unwrap();
         assert!(id < 1_000_000 && tenant < 2 && fields.next().is_none());
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
         if now >= due {
             println!("{id} deadline");
             continue;
