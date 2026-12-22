@@ -114,8 +114,8 @@ It does not test a Rust-to-V8 bridge. Neither runner is a benchmark of customer 
 2. Start a monotonic deadline on ingress. Each downstream call inherits the earlier
    of the request deadline and the service budget. Include every wait up to applying
    the result. Limit JS input and output sizes and the number of live promises.
-3. An actor turn registers a promise with a local key containing worker generation,
-   actor generation, turn ID and operation ID. Reserve completion capacity and
+3. An actor turn registers a promise with a local key containing tenant ID,
+   worker generation, actor generation, turn ID and operation ID. Reserve completion capacity and
    admission synchronously before spawning work. Roll back both on failure.
    A saturated lane fails immediately with an explicit overload outcome.
 4. Submit an owned, bounded call to a Tokio I/O task. Pass only Rust data across

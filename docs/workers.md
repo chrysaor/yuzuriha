@@ -34,7 +34,11 @@ Run `cargo test --locked --manifest-path engine/Cargo.toml --lib overlap`.
 The [test](../engine/src/overlap.rs) uses one OS thread for both actor turns
 and a current-thread Tokio runtime. Watchdogs run on separate threads.
 A and B have distinct isolates, one host-selected route each and separate
-one-use lookup grants. Actor admission has two slots, one per actor, with
+one-use lookup grants. Both request the same object ID. A receives 41
+and B receives 42. Between two granted invocations, B runs without a
+grant and must see no tool while A retains its pending lookup. Both
+actors check for a leftover global marker on entry.
+Actor admission has two slots, one per actor, with
 no waiting queue. A second turn for A must fail while its first is held.
 
 A signals entry from its Rust lookup and waits for an explicit reply.

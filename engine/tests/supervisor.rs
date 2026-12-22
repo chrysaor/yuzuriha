@@ -11,11 +11,13 @@ use yuzuriha_engine::{
     Error, Lookup, PreparedActor, Trust, WORKER_HEAP_BYTES, execute_until, execute_with_heap_guard,
 };
 
-// Worker generation, actor generation, turn, operation, candidate value.
-type Frame = [u8; 5];
-const FAILED: Frame = [0, 1, 1, 1, 98];
-const OLD: Frame = [1, 1, 1, 1, 99];
-const NEW: Frame = [2, 1, 1, 1, 42];
+// Fixed fixture identities only. Tenant, worker generation, actor generation,
+// turn and operation, followed by one candidate byte.
+const KEY_LEN: usize = 5;
+type Frame = [u8; KEY_LEN + 1];
+const FAILED: Frame = [0, 0, 1, 1, 1, 98];
+const OLD: Frame = [0, 1, 1, 1, 1, 99];
+const NEW: Frame = [0, 2, 1, 1, 1, 42];
 
 fn emit(frame: Frame) {
     let mut pipe = std::io::stdout().lock();
@@ -35,7 +37,7 @@ fn stalled_lookup(cpu: bool) {
     let deadline = Instant::now() + Duration::from_secs(if cpu { 12 } else { 2 });
     let lookup = Lookup::new(pool, 0, 0, deadline.into(), "demo", move |_| async move {
         if cpu {
-            emit([4, 1, 1, 1, 99]);
+            emit([0, 4, 1, 1, 1, 99]);
             return Ok(99);
         }
         // Only reached after real admission. Leave an uncommitted frame in
@@ -71,7 +73,7 @@ fn heap_pressure(prepared: bool) {
     let pool = AdaptivePool::new(1, vec![1], vec![tenant]).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let grant = Lookup::new(pool, 0, 0, deadline.into(), "demo", |_| async {
-        emit([5, 1, 1, 1, 99]);
+        emit([0, 5, 1, 1, 1, 99]);
         Ok(99)
     });
     let result = if prepared {
@@ -121,20 +123,21 @@ impl Drop for Worker {
 }
 
 struct Turn {
-    key: Option<[u8; 4]>,
+    key: Option<[u8; KEY_LEN]>,
     deadline: Instant,
 }
 
 impl Turn {
+    fn matches_live_turn(&self, frame: &Frame) -> bool {
+        Instant::now() < self.deadline && self.key.is_some_and(|key| key == frame[..KEY_LEN])
+    }
+
     fn accept(&mut self, frame: Frame, success: bool) -> Option<u8> {
-        if !success
-            || Instant::now() >= self.deadline
-            || self.key.as_ref()?.as_slice() != &frame[..4]
-        {
+        if !success || !self.matches_live_turn(&frame) {
             return None;
         }
         self.key.take();
-        Some(frame[4])
+        Some(frame[KEY_LEN])
     }
 
     fn run(&mut self, role: &str, entered: Option<mpsc::Sender<()>>) -> (Option<Frame>, bool) {
@@ -150,7 +153,7 @@ impl Turn {
         // The deadline loop must keep running even if no frame arrives.
         let mut pipe = child.stdout.take().unwrap();
         let reader = thread::spawn(move || {
-            let mut frame = [0; 5];
+            let mut frame = Frame::default();
             pipe.read_exact(&mut frame).ok()?;
             if let Some(tx) = entered {
                 assert_eq!(frame, OLD);
@@ -188,7 +191,8 @@ impl Turn {
             );
         }
         let frame = reader.join().unwrap();
-        if frame.is_none() || !status.success() || Instant::now() >= self.deadline {
+        // EOF ends this worker's only chance to return a valid frame.
+        if !status.success() || frame.as_ref().is_none_or(|f| !self.matches_live_turn(f)) {
             self.key = None;
         }
         (frame, status.success())
@@ -215,6 +219,19 @@ fn main() {
             std::io::stdout().flush().unwrap();
             std::process::exit(17);
         }
+        Some("other-tenant") => {
+            let mut foreign = NEW;
+            foreign[0] = 1;
+            return emit(foreign);
+        }
+        Some("missing-value") => {
+            std::io::stdout().write_all(&NEW[..KEY_LEN]).unwrap();
+            return;
+        }
+        Some("duplicate") => {
+            emit(NEW);
+            return emit(NEW);
+        }
         Some("failed") => {
             emit(FAILED);
             std::process::exit(17);
@@ -229,7 +246,14 @@ fn main() {
             )
             .unwrap();
             let generation = if role == "peer" { 3 } else { 2 };
-            return emit([generation, 1, 1, 1, value.parse().unwrap()]);
+            return emit([
+                u8::from(role == "peer"),
+                generation,
+                1,
+                1,
+                1,
+                value.parse().unwrap(),
+            ]);
         }
         _ => {}
     }
@@ -250,9 +274,22 @@ fn main() {
         return resident::check(&pool, &rt);
     }
 
+    // These children exit successfully. None may complete tenant zero's turn.
+    for role in ["other-tenant", "duplicate", "missing-value"] {
+        let mut turn = Turn {
+            key: Some([0, 2, 1, 1, 1]),
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        let (frame, ok) = turn.run(role, None);
+        assert!(ok);
+        assert_eq!(frame.and_then(|f| turn.accept(f, ok)), None, "{role}");
+        assert_eq!(turn.key, None, "{role} left a live turn");
+        assert_eq!(turn.accept(NEW, true), None);
+    }
+
     for (role, expected) in [("truncated", None), ("failed", Some(FAILED))] {
         let mut failed = Turn {
-            key: Some([0, 1, 1, 1]),
+            key: Some([0, 0, 1, 1, 1]),
             deadline: Instant::now() + Duration::from_secs(5),
         };
         let crash = pool
@@ -275,7 +312,7 @@ fn main() {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let mut cpu = Turn {
-            key: Some([4, 1, 1, 1]),
+            key: Some([0, 4, 1, 1, 1]),
             deadline: Instant::now() + Duration::from_secs(6),
         };
         let job = pool
@@ -284,7 +321,7 @@ fn main() {
             })
             .unwrap();
         let (candidate, ok) = rt.block_on(job).unwrap();
-        assert_eq!(candidate, Some([4, 1, 1, 1, 99]));
+        assert_eq!(candidate, Some([0, 4, 1, 1, 1, 99]));
         assert!(!ok);
         assert_eq!(cpu.key, None);
         assert_eq!(cpu.accept(candidate.unwrap(), true), None);
@@ -296,7 +333,7 @@ fn main() {
 
     for role in ["heap", "prepared-heap"] {
         let mut heap = Turn {
-            key: Some([5, 1, 1, 1]),
+            key: Some([0, 5, 1, 1, 1]),
             deadline: Instant::now() + Duration::from_secs(8),
         };
         let job = pool
@@ -305,7 +342,7 @@ fn main() {
             })
             .unwrap();
         let (candidate, ok) = rt.block_on(job).unwrap();
-        assert_eq!(candidate, Some([5, 1, 1, 1, 99]));
+        assert_eq!(candidate, Some([0, 5, 1, 1, 1, 99]));
         assert!(!ok);
         assert_eq!(heap.key, None);
         assert_eq!(heap.accept(candidate.unwrap(), true), None);
@@ -316,7 +353,7 @@ fn main() {
     );
     let (tx, rx) = mpsc::channel();
     let mut turn = Turn {
-        key: Some([1, 1, 1, 1]),
+        key: Some([0, 1, 1, 1, 1]),
         deadline: Instant::now() + Duration::from_secs(5),
     };
     let cutoff = turn.deadline;
@@ -336,7 +373,7 @@ fn main() {
         let replacement = pool
             .try_start(0, 0, budget(), || async {
                 let mut next = Turn {
-                    key: Some([2, 1, 1, 1]),
+                    key: Some([0, 2, 1, 1, 1]),
                     deadline: Instant::now() + Duration::from_secs(10),
                 };
                 let result = next.run("healthy", None);
@@ -346,7 +383,7 @@ fn main() {
         let peer = pool
             .try_start(1, 0, budget(), || async {
                 let mut peer = Turn {
-                    key: Some([3, 1, 1, 1]),
+                    key: Some([1, 3, 1, 1, 1]),
                     deadline: cutoff,
                 };
                 let (frame, ok) = peer.run("peer", None);
@@ -375,11 +412,17 @@ fn main() {
     let fresh = fresh.unwrap();
     assert_eq!(fresh, NEW);
     assert_eq!(turn.accept(late, success), None);
-    for index in 1..4 {
+    for index in 0..KEY_LEN {
         let mut stale = fresh;
         stale[index] += 1;
         assert_eq!(turn.accept(stale, success), None);
     }
+    // A frame can expire after the child exits but before delivery.
+    let mut expired = Turn {
+        key: turn.key,
+        deadline: Instant::now(),
+    };
+    assert_eq!(expired.accept(fresh, success), None);
     assert_eq!(turn.accept(fresh, false), None);
     assert_eq!(turn.accept(fresh, success), Some(42));
     assert_eq!(turn.accept(fresh, success), None);

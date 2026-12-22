@@ -180,9 +180,13 @@ OS memory limit. It leaves ordinary engine calls unchanged.
 The [supervisor test](tests/supervisor.rs) deliberately blocks a native
 lookup in a separate child. The test parent revokes the turn at its outer
 deadline, kills and reaps the child, then starts one fresh child on a
-different task. It rejects the old buffered result and checks worker and
-actor generations, turn, operation and single delivery. The cutoff starts
-before spawn. Scheduling, termination and reaping can add latency.
+different task. It rejects the old buffered result and checks tenant, worker and
+actor generations, turn, operation and single delivery. Even a successful
+exit loses its turn if the child returns a different tenant's identity,
+a truncated frame or multiple frames. The parent checks the deadline
+again at delivery. These fixed one-byte identifiers exercise matching
+only. They cannot authenticate a sender or prevent reuse after wraparound.
+The cutoff starts before spawn. Scheduling, termination and reaping can add latency.
 
 A parent pool shares two slots across two tenants with one slot each.
 After the blocked lookup signals entry, the other tenant must return 42

@@ -12,6 +12,7 @@ enum Ending {
     Resume,
     Cancel,
     Shutdown,
+    RevokePeer,
     ExhaustOuter,
     ExhaustPeer,
 }
@@ -34,9 +35,10 @@ fn peer_finishes_while_lookup_is_held() {
         Trust::Reviewed,
         r#"
         export default async function a(ctx) {
+            if ("marker" in globalThis) throw Error();
             globalThis.marker = "synthetic-A";
             for (let i = 0; i < 2300; ++i) Promise.resolve(i);
-            const n = await ctx.tools.lookup("a");
+            const n = await ctx.tools.lookup("shared");
             if (globalThis.marker !== "synthetic-A") throw Error();
             if (ctx.input) {
                 for (let i = 0; i < 2300; ++i) Promise.resolve(i);
@@ -51,7 +53,8 @@ fn peer_finishes_while_lookup_is_held() {
         export default async function b(ctx) {
             if ("marker" in globalThis) throw Error();
             globalThis.marker = "synthetic-B";
-            const n = await ctx.tools.lookup("b");
+            if (!ctx.tools) return "denied";
+            const n = await ctx.tools.lookup("shared");
             for (let i = 0; i < ctx.input; ++i) Promise.resolve(i);
             return n;
         }"#,
@@ -69,6 +72,8 @@ fn peer_finishes_while_lookup_is_held() {
                     .build()
                     .unwrap();
                 for ending in [
+                    Ending::Resume,
+                    Ending::RevokePeer,
                     Ending::Resume,
                     Ending::Cancel,
                     Ending::Shutdown,
@@ -117,7 +122,7 @@ async fn pair(
         0,
         0,
         deadline.into(),
-        "a",
+        "shared",
         move |_| async move {
             assert_eq!(owner, thread::current().id());
             entered.send(()).unwrap();
@@ -158,7 +163,7 @@ async fn pair(
         1,
         0,
         deadline.into(),
-        "b",
+        "shared",
         move |_| async move {
             assert_eq!(owner, thread::current().id());
             Ok(42)
@@ -174,7 +179,7 @@ async fn pair(
             run(
                 b.0.clone().into(),
                 &data,
-                Some(lookup_b),
+                (!matches!(ending, Ending::RevokePeer)).then_some(lookup_b),
                 deadline,
                 guard_b,
                 None,
@@ -182,7 +187,9 @@ async fn pair(
             .await
         })
         .unwrap();
-    if matches!(ending, Ending::ExhaustPeer) {
+    if matches!(ending, Ending::RevokePeer) {
+        assert_eq!(peer.await.unwrap().text(), r#""denied""#);
+    } else if matches!(ending, Ending::ExhaustPeer) {
         assert_eq!(
             peer.await.err(),
             Some(TurnError::Failed(Failure::Upstream(Error::PromiseLimit)))

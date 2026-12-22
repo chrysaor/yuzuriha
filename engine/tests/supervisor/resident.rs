@@ -1,5 +1,5 @@
 //! Fixed, cooperative checkpoints in disposable child processes.
-use super::{Turn, Worker, emit, worker_command};
+use super::{Frame, KEY_LEN, Turn, Worker, emit, worker_command};
 use std::{
     io::{Read, Write},
     process::{Command, Stdio},
@@ -32,7 +32,7 @@ pub(super) fn child(role: &str) {
     let pool = AdaptivePool::new(1, vec![1], vec![tenant]).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let grant = Lookup::new(pool, 0, 0, deadline.into(), "demo", move |_| async move {
-        emit([generation, 1, 1, 1, 41]);
+        emit([0, generation, 1, 1, 1, 41]);
         let mut ack = [0];
         std::io::stdin().read_exact(&mut ack).map_err(|_| ())?;
         if ack != [1] {
@@ -95,7 +95,7 @@ fn supervise(turn: &mut Turn, role: &str) -> bool {
     let mut pipe = child.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
     let reader = thread::spawn(move || {
-        let mut frame = [0; 5];
+        let mut frame = Frame::default();
         pipe.read_exact(&mut frame).unwrap();
         tx.send(frame).unwrap();
         assert_eq!(pipe.read(&mut [0]).unwrap(), 0);
@@ -103,7 +103,7 @@ fn supervise(turn: &mut Turn, role: &str) -> bool {
     let frame = rx
         .recv_timeout(turn.deadline.saturating_duration_since(Instant::now()))
         .unwrap();
-    assert_eq!(frame[..4], turn.key.unwrap());
+    assert_eq!(frame[..KEY_LEN], turn.key.unwrap());
     let rss = resident_kib(child.id(), turn.deadline);
     assert!(Instant::now() < turn.deadline);
     println!("fixture={role} rss_kib={rss} limit_kib={RSS_LIMIT_KIB}");
@@ -134,7 +134,7 @@ pub(super) fn check(pool: &AdaptivePool, rt: &tokio::runtime::Runtime) {
     for (generation, role, allowed) in [(6, "rss-large", false), (7, "rss-small", true)] {
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut turn = Turn {
-            key: Some([generation, 1, 1, 1]),
+            key: Some([0, generation, 1, 1, 1]),
             deadline,
         };
         let job = pool
