@@ -70,7 +70,7 @@ check-engine-deps check-broker-deps:
 broker-check:
 	cargo fmt --manifest-path bench/broker/Cargo.toml --check
 	cargo clippy --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked --all-targets -- -D warnings
-	cargo test --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked
+	cargo test --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked -- --show-output
 
 .PHONY: isolation-check
 isolation-check:

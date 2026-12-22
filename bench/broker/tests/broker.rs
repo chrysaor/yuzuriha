@@ -7,86 +7,87 @@ use axum::{
 };
 use flate2::{Compression, read::MultiGzDecoder, write::GzEncoder};
 use reqwest::{Client, Url};
-use serde::Deserialize;
 use std::{
     io::{Read, Write},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     },
     time::Duration,
 };
-use tokio::{net::TcpListener, time::Instant};
+use tokio::{net::TcpListener, sync::Notify, time::Instant};
 use yuzuriha::{AdaptivePool, Tenant};
+use yuzuriha_broker_check::{MAX, authorize, validate_reply};
 use yuzuriha_engine::{Lookup, Trust, execute_with_lookup};
 
-const MAX: usize = 256;
-const ACTOR: &str = r#"export default async function execute(ctx) {
-    if (Object.keys(ctx.input).join() !== "id") throw Error("unexpected context");
-    try { return await ctx.tools.lookup(ctx.input.id); }
-    catch (error) { return error.message; }
-}"#;
+const ACTOR: &str = include_str!("../examples/lookup.ts");
 const TOKENS: [&str; 2] = ["synthetic-alpha-key", "synthetic-beta-key"];
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Query<'a> {
-    tool: &'a str,
-    id: &'a str,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Reply {
-    owner: usize,
-    id: String,
-    value: i32,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
     Denied,
     Failed,
     Complete,
+    Overloaded,
+    Deadline,
+    Cancelled,
 }
 struct Host {
     pool: AdaptivePool,
     urls: [Url; 2],
     audit: Vec<Outcome>,
-    metrics: [usize; 3],
+    metrics: [usize; 6],
+    cancel: Option<Arc<Notify>>,
 }
 impl Host {
-    fn call(&mut self, principal: &str, request: &str, source: &str) -> Result<String, Outcome> {
+    fn call(&mut self, principal: &str, request: &str, source: &str) -> Result<i32, Outcome> {
         let result = self.invoke(principal, request, source);
         let outcome = match &result {
             Err(e) => *e,
-            Ok(output) if output.parse::<i32>().is_ok() => Outcome::Complete,
-            Ok(_) => Outcome::Failed,
+            Ok(_) => Outcome::Complete,
         };
         self.audit.push(outcome);
         self.metrics[outcome as usize] += 1;
         result
     }
 
-    fn invoke(&self, principal: &str, request: &str, source: &str) -> Result<String, Outcome> {
-        let t = match principal {
-            "alpha" => 0,
-            "beta" => 1,
-            _ => return Err(Outcome::Denied),
-        };
-        if request.len() > MAX {
-            return Err(Outcome::Denied);
-        }
-        let query: Query = serde_json::from_str(request).map_err(|_| Outcome::Denied)?;
-        if query.tool != "lookup" || !["shared", principal].contains(&query.id) {
-            return Err(Outcome::Denied);
-        }
+    fn invoke(&mut self, principal: &str, request: &str, source: &str) -> Result<i32, Outcome> {
+        let cancel = self.cancel.take();
+        let (t, id) = authorize(principal, request).ok_or(Outcome::Denied)?;
         let url = self.urls[t].clone();
-        let input = serde_json::json!({"id":query.id}).to_string();
-        let at = Instant::now() + Duration::from_secs(5);
-        let lookup = Lookup::new(self.pool.clone(), t, t, at, query.id, move |id| {
-            fetch(url, t, id)
+        let input = serde_json::json!({"id":id}).to_string();
+        let at = Instant::now() + Duration::from_secs(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mark = cancelled.clone();
+        let lookup = Lookup::new(self.pool.clone(), t, t, at, id, move |id| async move {
+            let Some(cancel) = cancel else {
+                return fetch(url, t, id).await;
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.notified() => {
+                    mark.store(true, SeqCst);
+                    Err(())
+                }
+                result = fetch(url, t, id) => result,
+            }
         });
-        execute_with_lookup(Trust::Reviewed, source, &input, lookup).map_err(|_| Outcome::Failed)
+        let output = execute_with_lookup(Trust::Reviewed, source, &input, lookup).map_err(|e| {
+            if e == yuzuriha_engine::Error::Deadline {
+                Outcome::Deadline
+            } else {
+                Outcome::Failed
+            }
+        })?;
+        if cancelled.load(SeqCst) {
+            return Err(Outcome::Cancelled);
+        }
+        match output.as_str() {
+            r#""denied""# => Err(Outcome::Denied),
+            r#""overloaded""# => Err(Outcome::Overloaded),
+            r#""deadline""# => Err(Outcome::Deadline),
+            _ => serde_json::from_str(&output).map_err(|_| Outcome::Failed),
+        }
     }
 }
 
@@ -134,11 +135,7 @@ async fn fetch(url: Url, t: usize, id: String) -> Result<i32, ()> {
     } else {
         wire
     };
-    let reply: Reply = serde_json::from_slice(&body).map_err(|_| ())?;
-    if reply.owner != t || reply.id != id {
-        return Err(());
-    }
-    Ok(reply.value)
+    validate_reply(t, &id, &body).ok_or(())
 }
 
 #[derive(Default)]
@@ -146,6 +143,7 @@ struct Seen {
     requests: AtomicUsize,
     verified: AtomicUsize,
     redirected: AtomicUsize,
+    cancel: Arc<Notify>,
 }
 async fn listener() -> (TcpListener, Url) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -191,7 +189,14 @@ async fn setup(p: AdaptivePool, seen: Arc<Seen>, mode: Arc<AtomicUsize>) -> [Url
                     return StatusCode::FORBIDDEN.into_response();
                 }
                 seen.verified.fetch_add(1, SeqCst);
-                respond(t, id, mode.load(SeqCst), target)
+                let current = mode.load(SeqCst);
+                if current == 11 || current == 12 {
+                    if current == 12 {
+                        seen.cancel.notify_one();
+                    }
+                    return std::future::pending().await;
+                }
+                respond(t, id, current, target)
             }
         });
         tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
@@ -223,6 +228,11 @@ fn respond(t: usize, id: &str, mode: usize, target: Url) -> Response {
         4 => reply["id"] = "foreign".into(),
         5 => reply["extra"] = "synthetic-private-payload".into(),
         6 => reply["value"] = "synthetic-private-payload".into(),
+        10 => {
+            return serde_json::json!([t, id, ([17, 29][t])])
+                .to_string()
+                .into_response();
+        }
         7..=9 => {
             let mut bytes = reply.to_string().into_bytes();
             bytes.resize(MAX + usize::from(mode != 7), b' ');
@@ -267,11 +277,13 @@ fn two_tenants_share_a_tool_without_sharing_authority() {
         pool,
         urls,
         audit: vec![],
-        metrics: [0; 3],
+        metrics: [0; 6],
+        cancel: None,
     };
     let shared = r#"{"tool":"lookup","id":"shared"}"#;
     for (who, req) in [
         ("unknown", shared),
+        ("alpha", r#"["lookup","shared"]"#),
         ("alpha", r#"{"tool":"other","id":"shared"}"#),
         ("alpha", r#"{"tool":"lookup","id":"beta"}"#),
         ("beta", r#"{"tool":"lookup","id":"alpha"}"#),
@@ -291,35 +303,66 @@ fn two_tenants_share_a_tool_without_sharing_authority() {
         "ctx.tools.lookup(ctx.input.id)",
         "Deno.core.ops.op_yuzuriha_lookup('beta')",
     );
-    assert_eq!(
-        host.call("alpha", shared, &bypass).unwrap(),
-        r#""lookup denied""#
-    );
+    assert_eq!(host.call("alpha", shared, &bypass), Err(Outcome::Denied));
     assert_eq!(seen.requests.load(SeqCst), 0);
-    for (who, value) in [("alpha", "17"), ("beta", "29")] {
-        for m in 0..=9 {
+    let held = host
+        .pool
+        .try_start(
+            0,
+            0,
+            Instant::now() + Duration::from_secs(5),
+            std::future::pending::<Result<(), ()>>,
+        )
+        .unwrap();
+    assert_eq!(host.call("alpha", shared, ACTOR), Err(Outcome::Overloaded));
+    assert_eq!(seen.requests.load(SeqCst), 0);
+    drop(held);
+    assert_eq!(host.pool.snapshot(), empty);
+    for (who, value) in [("alpha", 17), ("beta", 29)] {
+        for m in 0..=10 {
             mode.store(m, SeqCst);
             let before = seen.requests.load(SeqCst);
-            let output = host.call(who, &format!("{shared:MAX$}"), ACTOR).unwrap();
-            assert!(
-                output
-                    == if m == 0 || m == 7 {
-                        value
-                    } else {
-                        r#""lookup failed""#
-                    },
-                "unexpected actor result for mode {m}"
-            );
+            let output = host.call(who, &format!("{shared:MAX$}"), ACTOR);
+            let expected = if m == 0 || m == 7 {
+                Ok(value)
+            } else {
+                Err(Outcome::Failed)
+            };
+            assert_eq!(output, expected, "unexpected actor result for mode {m}");
             assert_eq!(seen.requests.load(SeqCst), before + 1);
             assert_eq!(seen.verified.load(SeqCst), before + 1);
             assert_eq!(seen.redirected.load(SeqCst), 0);
             assert_eq!(host.pool.snapshot(), empty);
         }
     }
-    assert_eq!(host.metrics, [7, 17, 4]);
-    assert_eq!(host.audit.len(), 28);
+    for (stall, failure) in [(11, Outcome::Deadline), (12, Outcome::Cancelled)] {
+        if failure == Outcome::Cancelled {
+            host.cancel = Some(seen.cancel.clone());
+        }
+        mode.store(stall, SeqCst);
+        let before = seen.verified.load(SeqCst);
+        assert_eq!(host.call("alpha", shared, ACTOR), Err(failure));
+        assert_eq!(seen.verified.load(SeqCst), before + 1);
+        assert_eq!(host.pool.snapshot(), empty);
+        mode.store(0, SeqCst);
+        assert_eq!(host.call("alpha", shared, ACTOR), Ok(17));
+        assert_eq!(host.pool.snapshot(), empty);
+    }
+    assert_eq!(host.metrics, [9, 18, 6, 1, 1, 1]);
+    assert_eq!(host.audit.len(), 36);
+    let [denied, failed, completed, overloaded, deadline, cancelled] = host.metrics;
+    println!(
+        "denied={denied} failed={failed} completed={completed} overloaded={overloaded} deadline={deadline} cancelled={cancelled} recovery=ok"
+    );
     let diagnostics = format!("{:?} {:?}", host.metrics, host.audit);
-    for secret in [TOKENS[0], TOKENS[1], "synthetic-private-payload"] {
+    for secret in [
+        TOKENS[0],
+        TOKENS[1],
+        "synthetic-private-payload",
+        ACTOR,
+        shared,
+        "http://",
+    ] {
         assert!(!diagnostics.contains(secret));
     }
 }
