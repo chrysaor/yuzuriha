@@ -21,6 +21,24 @@ use yuzuriha_broker_check::{MAX, authorize, validate_reply};
 use yuzuriha_engine::{Lookup, Trust, execute_with_lookup};
 
 const ACTOR: &str = include_str!("../examples/lookup.ts");
+// Observe the actual bridge before the normal actor maps errors to tags.
+// Return only a fixed success sentinel or the validated integer.
+const INSPECT: &str = r#"
+export default async function inspect(ctx) {
+    if (Reflect.ownKeys(ctx).sort().join() !== "input,tools" ||
+        Reflect.ownKeys(ctx.input).join() !== "id" ||
+        Reflect.ownKeys(ctx.tools).join() !== "lookup" ||
+        !Object.isFrozen(ctx.tools)) return -1;
+    try {
+        return await ctx.tools.lookup(ctx.input.id);
+    } catch (error) {
+        if (!(error instanceof Error) || error.message !== "lookup failed") return -2;
+        const details = Reflect.ownKeys(error).map(key => String(error[key])).join(" ");
+        if (/synthetic-|https?:|Bearer |alpha|beta/.test(details)) return -3;
+        return 1;
+    }
+}
+"#;
 const TOKENS: [&str; 2] = ["synthetic-alpha-key", "synthetic-beta-key"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,6 +372,22 @@ fn two_tenants_share_a_tool_without_sharing_authority() {
     println!(
         "denied={denied} failed={failed} completed={completed} overloaded={overloaded} deadline={deadline} cancelled={cancelled} recovery=ok"
     );
+    // Keep the matched 36-call comparison above separate from bridge probes.
+    for (who, value) in [("alpha", 17), ("beta", 29)] {
+        let own = serde_json::json!({"tool":"lookup","id":who}).to_string();
+        for (scenario, expected) in [(0, value), (1, 1), (2, 1), (3, 1), (5, 1), (6, 1)] {
+            mode.store(scenario, SeqCst);
+            let before = seen.requests.load(SeqCst);
+            assert!(
+                host.call(who, &own, INSPECT) == Ok(expected),
+                "bridge probe failed in case {scenario}"
+            );
+            assert_eq!(seen.requests.load(SeqCst), before + 1);
+            assert_eq!(seen.verified.load(SeqCst), before + 1);
+            assert_eq!(seen.redirected.load(SeqCst), 0);
+            assert_eq!(host.pool.snapshot(), empty);
+        }
+    }
     let diagnostics = format!("{:?} {:?}", host.metrics, host.audit);
     for secret in [
         TOKENS[0],

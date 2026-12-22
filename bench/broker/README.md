@@ -5,7 +5,8 @@ toolchain, Node.js 24 and permission to bind ephemeral loopback ports. The comma
 checks declaration drift, compiles the reviewed TypeScript actor with
 Oxc, runs it in embedded V8 and repeats the HTTP scenarios in Node. Each
 implementation starts its own servers and prints the same summary for
-36 invocations (72 total).
+36 matched invocations (72 total). The Rust check also runs 12 separate
+bridge probes outside these counts.
 
 ```text
 denied=9 failed=18 completed=6 overloaded=1 deadline=1 cancelled=1 recovery=ok
@@ -19,7 +20,20 @@ The [actor](examples/lookup.ts) sees only the ID and one asynchronous
 lookup. TypeScript uses `number` for the result. Rust requires an i32
 and checks ownership and object identity before returning it to V8.
 The host separately authenticates the synthetic principal, selects the
-route and holds the credential. A declaration grants no authority.
+route and holds the credential. A declaration grants no authority. Both hosts check tenant membership
+and the allowed object ID at request and reply validation. A matching
+owner and ID in a reply cannot authorize an unknown tenant or foreign ID.
+
+The [Rust bridge probes](tests/broker.rs) invoke each tenant's own ID
+through a reviewed inspection actor. They check context keys and the
+frozen tool surface, verify the expected integer on success and inspect
+the exception before normal error mapping. Redirects, private error
+bodies, wrong owners, extra fields and wrong value types must produce
+the fixed lookup failure without synthetic credentials, private payload
+markers or destinations in the inspected properties. Each probe checks
+the bound route, one verified request, zero redirects and pool recovery.
+These checks cover the fixture's explicit bridge surface. Untrusted
+scripts remain disabled.
 
 After changing the contract, regenerate the declaration from the root.
 Oxc erases types. To check them separately, run the second command

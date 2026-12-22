@@ -3,6 +3,13 @@ use serde::Deserialize;
 
 pub const MAX: usize = 256;
 const TOOL: &str = "lookup";
+const PRINCIPALS: [&str; 2] = ["alpha", "beta"];
+
+fn permitted(tenant: usize, id: &str) -> bool {
+    PRINCIPALS
+        .get(tenant)
+        .is_some_and(|owner| id == "shared" || id == *owner)
+}
 type Id<'a> = &'a str;
 type Value = i32;
 
@@ -51,16 +58,15 @@ fn object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Option<T> {
 }
 
 pub fn authorize<'a>(principal: &str, request: &'a str) -> Option<(usize, Id<'a>)> {
-    let tenant = match principal {
-        "alpha" => 0,
-        "beta" => 1,
-        _ => return None,
-    };
+    let tenant = PRINCIPALS.iter().position(|owner| *owner == principal)?;
     let query: Query = object(request.as_bytes())?;
-    (query.tool == TOOL && ["shared", principal].contains(&query.id)).then_some((tenant, query.id))
+    (query.tool == TOOL && permitted(tenant, query.id)).then_some((tenant, query.id))
 }
 
 pub fn validate_reply(tenant: usize, id: &str, body: &[u8]) -> Option<Value> {
+    if !permitted(tenant, id) {
+        return None;
+    }
     let reply: Reply = object(body)?;
     (reply.owner == tenant && reply.id == id).then_some(reply.value)
 }
@@ -68,6 +74,14 @@ pub fn validate_reply(tenant: usize, id: &str, body: &[u8]) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matching_fields_cannot_authorize_an_unknown_tenant_or_foreign_object() {
+        for (owner, id) in [(2, "shared"), (0, "beta"), (1, "alpha"), (0, "unknown")] {
+            let body = serde_json::json!({"owner": owner, "id": id, "value": 17});
+            assert_eq!(validate_reply(owner, id, body.to_string().as_bytes()), None);
+        }
+    }
 
     #[test]
     fn declarations_match_the_host() {

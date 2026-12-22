@@ -7,6 +7,8 @@ import { gzipSync } from 'node:zlib';
 import { authorize, invoke, validate } from '../node-host.mjs';
 
 test('reject ambiguous or malformed input and replies', () => {
+  for (const [owner, id] of [[2, 'shared'], [0, 'beta'], [1, 'alpha'], [0, 'unknown']])
+    assert.equal(validate(owner, id, JSON.stringify({ owner, id, value: 17 })), undefined);
   for (const raw of ['{"tool":"lookup","id":"shared","id":"alpha"}', 'null', '{'])
     assert.equal(authorize('alpha', raw), undefined);
   for (const raw of ['{"owner":0,"id":"shared","value":17,"value":18}',

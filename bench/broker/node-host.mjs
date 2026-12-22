@@ -18,14 +18,20 @@ function object(raw, fields) {
   } catch { /* Malformed input is never included in diagnostics. */ }
 }
 
+function permitted(tenant, id) {
+  return Number.isInteger(tenant) && tenant >= 0 && tenant < principals.length &&
+    (id === 'shared' || id === principals[tenant]);
+}
+
 export function authorize(principal, raw) {
   const tenant = principals.indexOf(principal);
   const query = object(raw, 2);
-  if (tenant >= 0 && query?.tool === 'lookup' && [principal, 'shared'].includes(query.id))
+  if (query?.tool === 'lookup' && permitted(tenant, query.id))
     return { tenant, id: query.id };
 }
 
 export function validate(tenant, id, raw) {
+  if (!permitted(tenant, id)) return;
   const reply = object(raw, 3);
   if (reply?.owner === tenant && reply.id === id && Number.isInteger(reply.value) &&
       reply.value >= -2147483648 && reply.value <= 2147483647) return reply.value;
