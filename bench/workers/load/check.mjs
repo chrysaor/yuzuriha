@@ -1,5 +1,5 @@
 import { checkRun } from './limited.mjs';
-import { median, pairedRatio } from './paired.mjs';
+import { median, pairedRatio, pairedDeliveryChange } from './paired.mjs';
 import { Admission, Waiting } from './admission.mjs';
 // Validate the entire run before publishing a phase count.
 import assert from 'node:assert/strict';
@@ -233,6 +233,9 @@ const fixture = {
   before: point, after: point, clockStart: clockProbe, clockEnd: clockProbe,
 };
 checkRun([fixture, fixture]);
+checkRun([{ ...fixture, policy: 'dynamic', activePolicy: 'dynamic' }]);
+assert.throws(() => checkRun([{ ...fixture, policy: 'fixed', activePolicy: 'shared' }]));
+assert.throws(() => checkRun([{ ...fixture, policy: 'dynamic' }]));
 for (const change of [{ cpu: 'max 100000' }, { swap: 'max' }, { memory: 'max' }, { pids: '32' }]) {
   const invalid = { ...point, limits: { ...limits, ...change } };
   for (const field of ['before', 'after']) {
@@ -244,3 +247,11 @@ for (const change of [
   { clockStart: { ...clockProbe, rtt_ms: 6 } }, { clockEnd: { ...clockProbe, offset_ms: 105 } },
   { clockBasis: undefined }, { clockEnd: undefined }, { before: { ...point, rss_kib: 0 } },
 ]) assert.throws(() => checkRun([fixture, { ...fixture, ...change }]));
+
+const peers = series.map(({ round }) => ({ round, delivered: round - 1 }));
+const improved = peers.map(r => ({ ...r, delivered: r.delivered + 125 }));
+assert.deepEqual(pairedDeliveryChange(improved, peers, 250), { median: 50, ci95: [50, 50] });
+assert.deepEqual(pairedDeliveryChange(peers, improved, 250), { median: -50, ci95: [-50, -50] });
+assert.throws(() => pairedDeliveryChange(improved, peers.toReversed(), 250));
+assert.throws(() => pairedDeliveryChange(improved, peers, 100));
+assert.throws(() => pairedDeliveryChange(improved, peers, 0));

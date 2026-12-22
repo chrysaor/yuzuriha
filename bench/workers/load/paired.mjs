@@ -20,18 +20,36 @@ export function pairedRatio(candidate, baseline) {
     }
     return peer.delivered_s === 0 ? null : row.delivered_s / peer.delivered_s;
   });
-  if (ratios.includes(null)) return null;
+  return ratios.includes(null) ? null : bootstrap(ratios);
+}
 
+// Compare equal cohorts by percentage points, including zero deliveries.
+export function pairedDeliveryChange(candidate, baseline, offered) {
+  assert.ok(candidate.length >= 20);
+  assert.equal(candidate.length, baseline.length);
+  assert.ok(Number.isSafeInteger(offered) && offered > 0);
+  return bootstrap(candidate.map((row, i) => {
+    const peer = baseline[i];
+    for (const trial of [row, peer]) {
+      assert.equal(trial.round, i + 1);
+      assert.ok(Number.isSafeInteger(trial.delivered) &&
+        trial.delivered >= 0 && trial.delivered <= offered);
+    }
+    return (row.delivered - peer.delivered) * 100 / offered;
+  }));
+}
+
+function bootstrap(values) {
   // Fixed xorshift32 stream makes the percentile interval reproducible.
   let seed = 0x593331;
   const draw = () => {
     seed ^= seed << 13;
     seed ^= seed >>> 17;
     seed ^= seed << 5;
-    return ratios[Math.floor((seed >>> 0) / 2 ** 32 * ratios.length)];
+    return values[Math.floor((seed >>> 0) / 2 ** 32 * values.length)];
   };
-  const samples = Array.from({ length: 10000 }, () => median(ratios.map(draw)));
+  const samples = Array.from({ length: 10000 }, () => median(values.map(draw)));
   samples.sort((a, b) => a - b);
   const rank = p => samples[Math.ceil(p * samples.length) - 1];
-  return { median: median(ratios), ci95: [rank(.025), rank(.975)] };
+  return { median: median(values), ci95: [rank(.025), rank(.975)] };
 }

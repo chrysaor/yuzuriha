@@ -88,6 +88,15 @@ async fn main() {
             line = lines.next_line() => line.unwrap(),
         };
         let Some(line) = line else { break };
+        if line == "policy" && mode == "adaptive" {
+            let active = match policy {
+                TenantPolicy::Dynamic { .. } => "dynamic",
+                TenantPolicy::Fixed if guard => "fixed",
+                TenantPolicy::Fixed => "shared",
+            };
+            println!("{active}");
+            continue;
+        }
         // Docker clock probes switch this connection to an elapsed-time
         // coordinate. A wall-clock correction must not extend any deadline.
         if line == "clock" {

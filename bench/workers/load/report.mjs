@@ -1,5 +1,5 @@
 // Recompute every local sample from replies, including late deliveries.
-import { median, pairedRatio } from './paired.mjs';
+import { median, pairedRatio, pairedDeliveryChange } from './paired.mjs';
 import { checkRun } from './limited.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -10,7 +10,7 @@ const jobs = trace(500, 2);
 const paired = ['--paired', '--limited'].includes(process.argv[2]);
 const { selected, service, limited, rounds = 3 } = profile(process.argv[2]);
 const comparison = selected !== undefined;
-const protection = comparison || process.argv[2] === '--protection';
+const protection = !limited && (comparison || process.argv[2] === '--protection');
 const policies = protection ? [false, true] : [false];
 const groups = comparison
   ? selected.map(name => ({
@@ -28,9 +28,13 @@ if (limited) checkRun(rows);
 else assert.ok(rows.every(row => row.image === undefined));
 if (paired || limited) {
   for (const [i, row] of rows.entries()) {
-    assert.equal(row.round, Math.floor(i / modes.length) + 1);
-    assert.equal(row.guard, false);
-    assert.equal(row.policy, undefined);
+    assert.equal(row.round, Math.floor(i / groups.length) + 1);
+    if (comparison) {
+      assert.ok(selected.includes(row.policy));
+    } else {
+      assert.equal(row.guard, false);
+      assert.equal(row.policy, undefined);
+    }
   }
 }
 for (const { name, group } of groups) {
@@ -74,6 +78,7 @@ for (const { name, group } of groups) {
   }
 }
 
+const shared = new Map();
 for (const { name, group } of groups) {
   const rates = group.map(row => row.delivered_s);
   const range = [Math.min(...rates), median(rates), Math.max(...rates)];
@@ -103,6 +108,18 @@ for (const { name, group } of groups) {
       const counts = ['delivered', 'deadline', 'cancelled', 'rejected']
         .map(key => group.reduce((sum, row) => sum + row.phases[phase][key], 0));
       console.log(name, phase, 'delivered/deadline/cancelled/rejected', counts.join('/'));
+    }
+    if (limited && comparison) {
+      for (const tenant of [0, 1]) {
+        const offered = jobs.filter(job => job.phase === phase && job.tenant === tenant).length;
+        const sample = group.map(({ round }, i) => ({ round, delivered: delivered[tenant][i] }));
+        const total = delivered[tenant].reduce((a, b) => a + b, 0);
+        const key = phase + '/' + tenant;
+        console.log(name, key, 'timely', total + '/' + (offered * group.length));
+        if (name === 'shared') shared.set(key, sample);
+        else console.log(name, key, 'change vs shared (pp)',
+          JSON.stringify(pairedDeliveryChange(sample, shared.get(key), offered)));
+      }
     }
     const slowPeer = phase === 'slow' && selected?.includes('elastic');
     if (service === 'node' && (slowPeer || ['skew', 'stall', 'recovery'].includes(phase))) {

@@ -12,7 +12,7 @@ import { usesQueue, profile, checkSamples, budget, modes, phases, trace, summari
 const smoke = process.argv[2] === '--smoke';
 const { selected, service, limited, rounds = smoke ? 1 : 3 } = profile(process.argv[2]);
 const comparison = selected !== undefined;
-const protection = comparison || process.argv[2] === '--protection';
+const protection = !limited && (comparison || process.argv[2] === '--protection');
 assert.ok(smoke || limited || protection || process.argv[2] === '--paired' || process.argv[2] === '--sample');
 const count = smoke ? 24 : 500;
 const interval = 2;
@@ -40,7 +40,7 @@ async function resident(pid, start) {
 async function trial(mode, row) {
   const queued = usesQueue(row.policy);
   const flags = queued || row.policy === 'dynamic' ? ['--' + row.policy] : row.guard ? ['--fixed'] : [];
-  const worker = limited ? container(mode, row) : null;
+  const worker = limited ? container(mode, row, flags) : null;
   const child = worker?.child ?? (mode === 'node'
     ? spawn(process.execPath, [path('node.mjs'), ...flags])
     : spawn(path('../../target/release/warm'), [mode, ...flags]));
@@ -53,6 +53,11 @@ async function trial(mode, row) {
     const stream = lines[Symbol.asyncIterator]();
     assert.equal((await stream.next()).value, 'ready');
     if (worker) {
+      if (comparison) {
+        child.stdin.write('policy\n');
+        row.activePolicy = (await stream.next()).value;
+        assert.equal(row.activePolicy, row.policy);
+      }
       row.before = worker.sample();
       row.clockStart = await clock(child, stream);
     }

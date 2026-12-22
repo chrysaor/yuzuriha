@@ -39,7 +39,7 @@ export async function clock(child, stream) {
 const docker = (...args) => execFileSync('docker', args,
   { encoding: 'utf8', timeout: 10000 }).trim();
 
-export function container(mode, row) {
+export function container(mode, row, flags) {
   const { NODE_IMAGE: image, LOAD_DIR: dir } = process.env;
   assert.match(image, imageId);
   row.clockBasis = 'monotonic';
@@ -51,7 +51,7 @@ export function container(mode, row) {
     '--memory=256m', '--memory-swap=256m', '--cpus=1', '--pids-limit=64',
     '--mount', 'type=bind,src=' + dir + ',dst=/fixture,readonly',
     '--entrypoint', node ? 'node' : '/fixture/warm',
-    image, node ? '/fixture/bench/workers/load/node.mjs' : mode);
+    image, node ? '/fixture/bench/workers/load/node.mjs' : mode, ...flags);
   assert.match(id, /^[a-f0-9]{64}$/);
   const remove = () => docker('rm', '-f', id);
   process.once('exit', remove);
@@ -83,6 +83,7 @@ export function checkRun(rows) {
   assert.match(first.image, imageId);
   assert.match(first.warm_sha256, /^[a-f0-9]{64}$/);
   for (const row of rows) {
+    assert.equal(row.activePolicy, row.policy, 'worker policy mismatch');
     assert.equal(row.clockBasis, 'monotonic');
     assert.equal(row.image, first.image);
     assert.equal(row.warm_sha256, first.warm_sha256);

@@ -167,6 +167,68 @@ worker and forwarding thread. The generator shares physical hardware
 with the VM. Sustained capacity, V8 resource efficiency and isolation
 under independent review remain open.
 
+### Admission policies under equal limits
+
+Run `make load-limited-policy > target/limited-policy.jsonl` with the
+image IDs and dependencies above. Replay with
+`node bench/workers/load/report.mjs --limited-policy < target/limited-policy.jsonl`.
+Each of 20 randomized rounds runs the native Rust AdaptivePool three
+times with eight slots, no queue and the same five-phase trace. The
+driver checks the worker's active policy before each warmup.
+
+- Shared lets either tenant take all eight slots.
+- Fixed caps tenant zero at four from the start.
+- Dynamic lets tenant zero borrow up to eight until its oldest active
+  grant reaches 20 ms. It then limits new grants to the four-slot base
+  while slow grants remain. Existing grants run to completion.
+
+The primary endpoint is tenant one's timely delivery fraction during
+tenant zero's stall (250 offers per round). Report paired differences
+from shared in percentage points. Check the cost using tenant zero's
+delivery fraction during skew (450 offers per round), normal traffic,
+recovery, delayed acknowledgement and overall throughput. Use the same
+paired bootstrap method as above on within-round differences. Retain
+every round and reject a comparison if any worker reports a different
+policy or a trial fails validation.
+
+#### Policy results with one CPU and 256 MiB
+
+[Raw trials](limited-policy.jsonl.gz) from `56b7152` plus this driver
+on the same M3 Max, Colima VM and image IDs as the equal-limits run.
+All six orders occurred. All 150,000 arrivals had a validated outcome
+and all 60 policy checks matched. No discarded rounds. Replay with
+`gzip -dc bench/workers/load/limited-policy.jsonl.gz | node bench/workers/load/report.mjs --limited-policy`.
+
+| Policy | Median delivered/s/core | Median successful p99 ms | Delivered | Deadline | Cancelled | Rejected |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shared | 374.49 | 45.28 | 36,386 | 1,333 | 510 | 11,771 |
+| Fixed | 383.26 | 44.50 | 38,027 | 824 | 329 | 10,820 |
+| Dynamic | 410.80 | 44.57 | 40,906 | 824 | 320 | 7,950 |
+
+Timely deliveries across all rounds, with the offered count in each row.
+
+| Phase and tenant | Offered | Shared | Fixed | Dynamic |
+| --- | ---: | ---: | ---: | ---: |
+| Normal, both | 10,000 | 9,550 | 9,843 | 9,860 |
+| Skew, tenant zero | 9,000 | 8,653 | 6,018 | 8,909 |
+| Stall, healthy tenant one | 5,000 | 2,160 | 4,891 | 4,916 |
+| Recovery, both | 10,000 | 9,299 | 9,517 | 9,555 |
+| Slow consumer, healthy tenant one | 5,000 | 3,052 | 4,944 | 4,660 |
+
+During stalls the median within-round improvement over shared was
+52.8 percentage points for fixed (95% interval 51.2–59.0) and 54.6
+for dynamic (50.8–58.8). Fixed served every healthy stall request in
+12 rounds and dynamic in six. Neither guaranteed complete delivery.
+During skew the corresponding changes for tenant zero were −30.67
+points (−30.89 to −29.89) and +0.22 (0.00 to 1.44).
+
+Dynamic preserved borrowing during skew. Fixed left more headroom
+for the healthy tenant during slow acknowledgements. These results
+apply to this trace and threshold. The generator shared the physical
+host and sent some arrivals up to 33.66 ms late. Scheduled deadlines
+include this delay. The run cannot establish a universal default or
+rank these policies against a different runtime.
+
 ## Local reproduction
 
 Run from the root on a POSIX host with Node 24, the pinned Rust toolchain

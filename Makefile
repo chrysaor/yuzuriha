@@ -4,6 +4,7 @@ verify: fmt clippy test doc shift scheduler-smoke typescript-check
 	node bench/workers/load/check.mjs
 	gzip -dc bench/workers/load/paired.jsonl.gz | node bench/workers/load/report.mjs --paired > /dev/null
 	gzip -dc bench/workers/load/limited.jsonl.gz | node bench/workers/load/report.mjs --limited > /dev/null
+	gzip -dc bench/workers/load/limited-policy.jsonl.gz | node bench/workers/load/report.mjs --limited-policy > /dev/null
 
 fmt:
 	cargo fmt --all --check
@@ -118,8 +119,8 @@ $(LOAD_TARGETS):
 	@node bench/workers/load/policy-check.mjs
 	@node bench/workers/load/run.mjs --$(patsubst load-%,%,$@)
 
-.PHONY: load-limited load-limited-smoke
-load-limited load-limited-smoke:
+.PHONY: load-limited load-limited-smoke load-limited-policy
+load-limited load-limited-smoke load-limited-policy:
 	@node bench/workers/load/check.mjs
 	@sh bench/workers/load/limited.sh --$(patsubst load-%,%,$@)
 
