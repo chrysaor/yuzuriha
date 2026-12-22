@@ -101,6 +101,15 @@ The nested test injects a worker error after B's lookup, checks that A's
 late response fails, then runs a fresh pair on the same OS thread.
 This exercises logical retirement while the process remains healthy.
 
+If a Rust host operation panics, an unwind guard closes the mailbox
+before the scheduler can promote queued work. The panic still propagates.
+The regression test records a synthetic write, panics before acknowledgement
+and checks that an already queued retry cannot write again. It also rejects
+a buffered reply and verifies that a fresh mailbox can serve a different
+request. Cancelling a pending operation normally leaves the worker available.
+This guard requires unwinding. Process aborts and resubmission to another
+worker require separate host supervision and durable request identity.
+
 Production reuse still requires a scheduler with bounded shutdown latency,
 process replacement after a fatal engine failure, OS resource enforcement
 and independent isolation review.

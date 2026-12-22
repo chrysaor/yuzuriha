@@ -259,3 +259,77 @@ fn replacement_rejects_stale_misrouted_and_duplicate_replies() {
         assert_eq!(new.available(), (4, 4));
     });
 }
+
+#[cfg(panic = "unwind")]
+#[test]
+fn panic_after_write_retires_worker_before_queued_retry() {
+    use deno_core::futures::FutureExt;
+    use std::{cell::Cell, panic::AssertUnwindSafe};
+
+    runtime().block_on(async {
+        let pool = queued();
+        let empty = pool.snapshot();
+        let mailbox = Mailbox::new(pool.clone(), 3, 3);
+        let writes = Cell::new(0);
+        let (mut receipt, prior) = mailbox.dispatch(0, "0", deadline(), echo).unwrap();
+        let buffered = prior.await.unwrap();
+        let active = mailbox
+            .submit(0, "1", deadline(), |_| async {
+                tokio::task::yield_now().await;
+                writes.set(writes.get() + 1);
+                panic!("lost acknowledgement")
+            })
+            .unwrap();
+        let mut retry = Box::pin(
+            mailbox
+                .submit(0, "1", deadline(), |_| async {
+                    writes.set(writes.get() + 1);
+                    Ok("1".into())
+                })
+                .unwrap(),
+        );
+        assert!(deno_core::futures::poll!(&mut retry).is_pending());
+        let panic = AssertUnwindSafe(active).catch_unwind().await.err().unwrap();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"lost acknowledgement"));
+        let result = retry.await;
+        assert_eq!(writes.get(), 1);
+        assert_eq!(result.err(), Some(TurnError::Shutdown));
+        assert_eq!(
+            receipt.accept(buffered, Instant::now()).err(),
+            Some(TurnError::Shutdown)
+        );
+        assert_eq!(
+            mailbox.submit(0, "2", deadline(), echo).err(),
+            Some(Reject::Closed)
+        );
+        assert_eq!(mailbox.available(), (3, 3));
+        assert_eq!(pool.snapshot(), empty);
+        let fresh = Mailbox::new(pool, 1, 1);
+        assert_eq!(
+            fresh
+                .submit(0, "2", deadline(), echo)
+                .unwrap()
+                .await
+                .unwrap()
+                .text(),
+            "2"
+        );
+        assert_eq!(writes.get(), 1);
+    });
+}
+
+#[test]
+fn cancelling_a_pending_operation_keeps_the_worker_available() {
+    runtime().block_on(async {
+        let pool = queued();
+        let empty = pool.snapshot();
+        let mailbox = Mailbox::new(pool.clone(), 2, 2);
+        let mut active = Box::pin(mailbox.submit(0, "1", deadline(), |_| pending()).unwrap());
+        assert!(deno_core::futures::poll!(&mut active).is_pending());
+        let waiting = mailbox.submit(0, "2", deadline(), echo).unwrap();
+        drop(active);
+        assert_eq!(waiting.await.unwrap().text(), "2");
+        assert_eq!(mailbox.available(), (2, 2));
+        assert_eq!(pool.snapshot(), empty);
+    });
+}

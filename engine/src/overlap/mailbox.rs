@@ -2,7 +2,10 @@
 //! order and must dispose nested V8 futures before resuming their parents.
 use crate::{Error, JSON_LIMIT};
 use deno_core::futures::future::{Either, select};
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{Arc, Weak},
+    time::Instant,
+};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use yuzuriha::{AdaptivePool, AdmissionError, Failure};
 
@@ -11,6 +14,26 @@ pub(super) struct Mailbox {
     inputs: Arc<Semaphore>,
     replies: Arc<Semaphore>,
     stop: Arc<watch::Sender<bool>>,
+}
+
+// Live inside the admitted operation so unwinding signals shutdown before
+// the scheduler releases the actor. Ordinary cancellation stays local.
+struct RetireOnPanic(Weak<watch::Sender<bool>>);
+
+impl RetireOnPanic {
+    fn retire(&self) {
+        if let Some(sender) = self.0.upgrade() {
+            sender.send_replace(true);
+        }
+    }
+}
+
+impl Drop for RetireOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.retire();
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -163,14 +186,14 @@ impl Mailbox {
             .actors
             .try_start(turn.slot, 0, deadline.into(), move || async move {
                 let _input_bytes = input_bytes;
+                let guard = RetireOnPanic(retire);
                 let result = work(data).await;
                 // Signal before releasing the actor reservation can promote a waiter.
                 if matches!(
                     result,
                     Err(Error::Worker | Error::HeapLimit | Error::BufferLimit)
-                ) && let Some(sender) = retire.upgrade()
-                {
-                    sender.send_replace(true);
+                ) {
+                    guard.retire();
                 }
                 let result = result?;
                 if result.len() > JSON_LIMIT {
