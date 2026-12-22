@@ -114,3 +114,7 @@ $(LOAD_TARGETS):
 	@cargo build --locked --release --manifest-path bench/Cargo.toml --bin warm
 	@node bench/workers/load/policy-check.mjs
 	@node bench/workers/load/run.mjs --$(patsubst load-%,%,$@)
+
+.PHONY: engine-cgroup-check
+engine-cgroup-check:
+	sh verification/engine-cgroup.sh

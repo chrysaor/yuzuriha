@@ -10,6 +10,17 @@ use std::{
 use yuzuriha::{AdaptivePool, Tenant};
 use yuzuriha_engine::{Lookup, Trust, execute_with_heap_guard};
 
+fn lookup_pool() -> AdaptivePool {
+    let tenant = Tenant {
+        base: 1,
+        max: 1,
+        weight: 1,
+        queue: 0,
+        routes: vec![1],
+    };
+    AdaptivePool::new(1, vec![1], vec![tenant]).unwrap()
+}
+
 pub(super) fn child(role: &str) {
     let (generation, input) = if role == "rss-large" {
         (6, "128")
@@ -22,14 +33,7 @@ pub(super) fn child(role: &str) {
         bytes.fill(1);
         return (await ctx.tools.lookup('demo')) + bytes[bytes.length - 1];
     }"#;
-    let tenant = Tenant {
-        base: 1,
-        max: 1,
-        weight: 1,
-        queue: 0,
-        routes: vec![1],
-    };
-    let pool = AdaptivePool::new(1, vec![1], vec![tenant]).unwrap();
+    let pool = lookup_pool();
     let deadline = Instant::now() + Duration::from_secs(10);
     let grant = Lookup::new(pool, 0, 0, deadline.into(), "demo", move |_| async move {
         emit([0, generation, 1, 1, 1, 41]);
@@ -144,4 +148,31 @@ pub(super) fn check(pool: &AdaptivePool, rt: &tokio::runtime::Runtime) {
         assert_eq!(turn.key, None);
         assert_eq!(pool.snapshot(), empty);
     }
+}
+
+// Exercise the OS limit independently of the experimental heap callback.
+#[cfg(target_os = "linux")]
+pub(super) fn cgroup(role: &str) {
+    for (file, expected) in [("memory.max", "100663296"), ("memory.swap.max", "0")] {
+        let value = std::fs::read_to_string(format!("/sys/fs/cgroup/{file}")).unwrap();
+        assert_eq!(value.trim(), expected);
+    }
+    let input = if role == "cgroup-128" { "128" } else { "1" };
+    let source = r#"export default async function run(ctx) {
+        const base = await ctx.tools.lookup("demo");
+        const bytes = new Uint8Array(ctx.input * 1024 * 1024);
+        bytes.fill(1);
+        return base + bytes[bytes.length - 1];
+    }"#;
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let grant = Lookup::new(lookup_pool(), 0, 0, deadline.into(), "demo", |_| async {
+        println!("ready");
+        std::io::stdout().flush().unwrap();
+        Ok(41)
+    });
+    let result =
+        yuzuriha_engine::execute_until(Trust::Reviewed, source, input, Some(grant), deadline)
+            .unwrap();
+    assert_eq!(result, "42");
+    println!("{result}");
 }

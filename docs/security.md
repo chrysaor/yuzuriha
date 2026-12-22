@@ -122,7 +122,10 @@ valid lookup grant must produce zero callbacks on denial. The default trust
 mode must stay closed. No switch enables untrusted work.
 
 **Decision — disabled.** No independent reviewer has approved a configuration.
-Tenant CPU quotas, process memory and external buffer limits remain unverified. The opt-in
+The [Linux worker test](../engine/README.md#linux-worker-memory-limit)
+checks a per-container memory limit. A separate [allocator test](../engine/README.md#arraybuffer-budget)
+bounds fixed backing stores in a disposable isolate. Neither policy is
+installed by the ordinary runner. Tenant-wide quotas remain unverified. The opt-in
 [heap guard](../engine/README.md#disposable-worker-heap-guard) checks V8
 pressure in a disposable child and cannot guarantee a hard ceiling. The
 [supervisor fixture](../engine/README.md#worker-recovery) checks process

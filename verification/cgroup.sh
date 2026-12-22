@@ -1,7 +1,13 @@
 #!/bin/sh
-# Optional host check using a local Node image. No mounts or image pulls.
+# Fixed Node or Rust worker in a local image. No mounts or image pulls.
 set -eu
-image=${NODE_IMAGE:?Set NODE_IMAGE to a trusted local Node image ID}
+if [ "${1:-}" = engine ]; then
+    image=${2:?Missing local worker image}
+    entry=/worker
+else
+    image=${NODE_IMAGE:?Set NODE_IMAGE to a trusted local Node image ID}
+    entry=node
+fi
 id=
 cleanup() {
     if [ -n "$id" ]; then
@@ -13,9 +19,13 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
 probe() {
-    id=$(docker create --pull=never --network none --read-only --cap-drop ALL \
-        --security-opt no-new-privileges --user 65534:65534 --pids-limit 32 \
-        --memory 96m --memory-swap 96m --cpus 1 --entrypoint node "$image" -e '
+    size=$1
+    expected_state=$2
+    expected_output=$3
+    if [ "$entry" = /worker ]; then
+        set -- "cgroup-$size"
+    else
+        set -- -e '
         const fs = require("node:fs");
         const read = name => fs.readFileSync("/sys/fs/cgroup/" + name, "utf8").trim();
         if (read("memory.max") !== "100663296" || read("memory.swap.max") !== "0")
@@ -24,7 +34,11 @@ probe() {
         const bytes = new Uint8Array(Number(process.argv[1]) * 1024 * 1024);
         bytes.fill(1);
         fs.writeSync(1, String(41 + bytes[bytes.length - 1]) + "\n");
-    ' "$1")
+    ' "$size"
+    fi
+    id=$(docker create --pull=never --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges --user 65534:65534 --pids-limit 32 \
+        --memory 96m --memory-swap 96m --cpus 1 --entrypoint "$entry" "$image" "$@")
     docker start "$id" >/dev/null
     for _ in 1 2 3 4 5 6 7 8 9 10; do
         state=$(docker inspect --format '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$id")
@@ -34,9 +48,9 @@ probe() {
         esac
     done
     output=$(docker logs "$id")
-    printf 'buffer_mib=%s state=%s output=%s\n' "$1" "$state" "$output"
-    test "$state" = "$2"
-    test "$output" = "$3"
+    printf 'buffer_mib=%s state=%s output=%s\n' "$size" "$state" "$output"
+    test "$state" = "$expected_state"
+    test "$output" = "$expected_output"
     cleanup
 }
 

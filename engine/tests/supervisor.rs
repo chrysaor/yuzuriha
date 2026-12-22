@@ -100,6 +100,10 @@ fn heap_pressure(prepared: bool) {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "supervisor/buffers.rs"]
+mod buffers;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "supervisor/resident.rs"]
 mod resident;
 
@@ -110,7 +114,10 @@ mod address_space;
 fn worker_command(role: &str) -> Command {
     let exe = std::env::current_exe().unwrap();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if matches!(role, "cpu" | "healthy" | "as-large" | "as-small") {
+    if matches!(
+        role,
+        "cpu" | "healthy" | "buffers" | "as-large" | "as-small"
+    ) {
         // Install limits only in the disposable process. exec preserves its
         // PID so the parent observes the worker signal and owns the reap.
         let mut command = Command::new("/bin/sh");
@@ -331,6 +338,10 @@ mod launch;
 fn main() {
     match std::env::args().nth(1).as_deref() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Some("buffers") => return buffers::child(),
+        #[cfg(target_os = "linux")]
+        Some(role @ ("cgroup-128" | "cgroup-1")) => return resident::cgroup(role),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         Some(role @ ("rss-small" | "rss-large")) => return resident::child(role),
         #[cfg(unix)]
         Some("--restart") => return restart::check(),
@@ -409,6 +420,8 @@ fn main() {
     launch::check(&pool, &rt);
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     address_space::check(&pool, &rt);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    buffers::check(&pool, &rt);
     lost_ack(&pool, &rt);
 
     // These children exit successfully. None may complete tenant zero's turn.

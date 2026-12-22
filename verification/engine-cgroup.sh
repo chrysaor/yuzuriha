@@ -1,0 +1,33 @@
+#!/bin/sh
+# Build a local Linux test image using only the worker and its system libraries.
+set -eu
+test "$(uname -s)" = Linux
+work=$(mktemp -d)
+image=
+cleanup() {
+    rm -f "$work/worker" "$work/artifacts" "$work/libs" "$work/root.tar"
+    rmdir "$work"
+    if [ -n "$image" ]; then
+        docker image rm "$image" >/dev/null
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+cargo test --locked --manifest-path engine/Cargo.toml --test supervisor \
+    --no-run --message-format=json >"$work/artifacts"
+worker=$(jq -ser '.[] | select(.target.name == "supervisor" and .executable != null) | .executable' "$work/artifacts")
+strip -o "$work/worker" "$worker"
+chmod 755 "$work/worker"
+ldd "$work/worker" >"$work/libs"
+# Preserve the absolute loader path and dereference distribution symlinks.
+set -- worker -C /
+for path in $(awk '{for (i=1;i<=NF;i++) if ($i ~ /^\//) print $i}' "$work/libs"); do
+    case "$path" in
+        /lib/*|/lib64/*|/usr/lib/*|/usr/lib64/*) set -- "$@" "${path#/}" ;;
+        *) echo "Unexpected worker library path" >&2; exit 1 ;;
+    esac
+done
+tar -chf "$work/root.tar" -C "$work" "$@"
+image=$(docker import - <"$work/root.tar")
+sh verification/cgroup.sh engine "$image"

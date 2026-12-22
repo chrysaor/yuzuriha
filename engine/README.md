@@ -157,6 +157,35 @@ and a specific child exit code. A crash or watchdog kill fails the test.
 The parent rejects the buffered reply and checks the pool is empty.
 Fresh children under the same heap policy must return 42.
 
+## ArrayBuffer budget
+
+On macOS and Linux the [allocator fixture](tests/supervisor/buffers.rs)
+starts one disposable Deno isolate with the pinned non-sandbox V8 build.
+Its allocator reserves bytes atomically before allocating fixed backing
+stores and releases them on failure or free. With two live 3 MiB typed
+arrays, a third must fail under the 8 MiB total. A separate per-allocation
+limit rejects a fixed buffer or a resizable maximum above 8 MiB. Teardown
+must return the byte count to zero before the supervisor accepts success.
+
+This allocator is test-only. V8 can use other allocation paths for
+resizable stores, WebAssembly and host-provided memory. The ordinary
+runner has no aggregate buffer quota. Revisit the allocator interface
+before changing the native sandbox build.
+
+## Linux worker memory limit
+
+Run `make engine-cgroup-check` on a Linux Docker host with cgroup v2,
+swap accounting, jq, GNU tar and binutils. The [image builder](../verification/engine-cgroup.sh)
+imports only the stripped supervisor executable and its system libraries
+into a temporary local image. The [probe](../verification/cgroup.sh)
+uses no network or host mounts. Each worker checks the 96 MiB
+[memory.max](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)
+and zero swap before starting the reviewed actor. Its lookup signals
+readiness immediately before the actor fills a typed array. The 128 MiB
+case must produce an OOM kill and no result. A new 1 MiB case must
+return 42. This limit covers memory charged to the container. It does
+not set a tenant-wide quota across independent workers.
+
 ## Resident memory checkpoint
 
 On macOS and Linux, `make isolation-check` also runs the

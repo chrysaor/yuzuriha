@@ -69,3 +69,4 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: make isolation-check
+      - run: make engine-cgroup-check

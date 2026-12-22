@@ -130,6 +130,5 @@ The [probe](../verification/cgroup.sh) uses no mounts or network and
 checks the effective 96 MiB memory limit and zero swap before allocating.
 A 128 MiB typed array must trigger Docker's OOM flag and exit 137 before
 a result appears. A fresh container with a 1 MiB array must return 42.
-This checks the Docker host using Node's V8. The Rust engine still has
-only the separate [RSS checkpoint](../engine/README.md#resident-memory-checkpoint)
-for resident memory. Neither experiment enables untrusted execution.
+This checks the Docker host using Node's V8. Use [make engine-cgroup-check](../engine/README.md#linux-worker-memory-limit)
+to exercise the Rust engine under the same limits. Neither experiment enables untrusted execution.
