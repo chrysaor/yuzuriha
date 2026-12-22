@@ -135,6 +135,27 @@ and a specific child exit code. A crash or watchdog kill fails the test.
 The parent rejects the buffered reply and checks the pool is empty.
 Fresh children under the same heap policy must return 42.
 
+## Resident memory checkpoint
+
+On macOS and Linux, `make isolation-check` also runs the
+[resident memory fixture](tests/supervisor/resident.rs). It requires
+permission to run `/bin/ps` for a child PID. The ordinary engine checks
+do not require process inspection.
+
+Two reviewed actors fill a 128 MiB or 1 MiB Uint8Array and retain it across
+a lookup. The callback waits for the parent on a private pipe. Before
+acknowledging it, the parent samples resident memory for that process.
+A sample above 96 MiB revokes the turn and triggers kill and reap. The
+fixture checks that a buffered reply cannot commit, the reservation returns
+and the smaller worker completes under the same policy. Missing, invalid
+or late samples fail the test without granting the lookup.
+
+This threshold applies only to the fixture. The process has already
+allocated its buffer at the checkpoint. RSS includes other resident pages
+and can miss transient allocations, compressed or swapped memory and
+descendants. This test cannot establish an allocation cap or replace an
+OS memory limit. It leaves ordinary engine calls unchanged.
+
 ## Worker recovery
 
 The [supervisor test](tests/supervisor.rs) deliberately blocks a native

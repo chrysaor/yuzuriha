@@ -79,6 +79,10 @@ fn heap_pressure() {
     std::process::exit(18);
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "supervisor/resident.rs"]
+mod resident;
+
 fn worker_command(role: &str) -> Command {
     let exe = std::env::current_exe().unwrap();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -194,6 +198,8 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Some(role @ ("rss-small" | "rss-large")) => return resident::child(role),
         Some("heap") => return heap_pressure(),
         Some("blocked") => return stalled_lookup(false),
         Some("cpu") => return stalled_lookup(true),
@@ -232,6 +238,11 @@ fn main() {
     let rt = runtime();
     // Keep the admission deadline independent of previous test cases.
     let budget = || tokio::time::Instant::now() + Duration::from_secs(30);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if std::env::args().nth(1).as_deref() == Some("--resident") {
+        return resident::check(&pool, &rt);
+    }
+
     for (role, expected) in [("truncated", None), ("failed", Some(FAILED))] {
         let mut failed = Turn {
             key: Some([0, 1, 1, 1]),

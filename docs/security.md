@@ -115,7 +115,9 @@ pressure in a disposable child and cannot guarantee a hard ceiling. The
 [supervisor fixture](../engine/README.md#worker-recovery) checks process
 CPU signal delivery for a busy child and normal completion for a second
 child under the same limits on macOS and Linux. The
-ordinary runner has no CPU limit. Passing CI cannot authorize a deployment.
+ordinary runner has no CPU limit. The [resident memory checkpoint](../engine/README.md#resident-memory-checkpoint)
+tests rejection after a buffer is touched. Continuous process containment
+and pre-allocation limits remain open. Passing CI cannot authorize a deployment.
 
 For each proposed configuration, retain the clean commit and CI run, artifact
 digest, native flags, observed sandbox state, OS policy revision, measured

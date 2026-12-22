@@ -76,5 +76,6 @@ isolation-check:
 	sh verification/isolation.sh
 	cargo test --locked --test isolation
 	$(MAKE) engine-check
+	case "$$(uname -s)" in Darwin|Linux) cargo test --locked --manifest-path engine/Cargo.toml --test supervisor -- --resident ;; esac
 	$(MAKE) broker-check
 	@echo "Reviewed fixture checks passed. Untrusted execution remains disabled."
