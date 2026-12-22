@@ -1,16 +1,22 @@
 // Recompute every local sample from replies, including late deliveries.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { trace, modes, phases, summarize } from './trace.mjs';
+import { checkSamples, trace, modes, phases, summarize } from './trace.mjs';
 
 const rows = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 const jobs = trace(500, 2);
-assert.equal(rows.length, 3 * modes.length);
-for (const mode of modes) {
-  const group = rows.filter(row => row.mode === mode);
+const protection = process.argv[2] === '--protection';
+const policies = protection ? [false, true] : [false];
+assert.equal(rows.length, 3 * modes.length * policies.length);
+const groups = modes.flatMap(mode => policies.map(guard => ({
+  name: guard ? mode + '-guard' : mode,
+  group: rows.filter(row => row.mode === mode && (protection ? row.guard === guard : !row.guard)),
+})));
+for (const { name, group } of groups) {
   assert.deepEqual(group.map(row => row.round), [1, 2, 3]);
   for (const row of group) {
     assert.equal(row.failure, undefined);
+    if (protection) checkSamples(row.samples);
     assert.equal(row.count, 500);
     assert.equal(row.interval, 2);
     assert.equal(row.sent.length, jobs.length);
@@ -27,20 +33,19 @@ for (const mode of modes) {
     assert.equal(row.elapsed_ms, Math.max(5000, row.replies.at(-1).end));
     assert.equal(row.delivered_s, row.total.delivered * 1000 / row.elapsed_ms);
     assert.ok(row.after.cpu_s >= row.before.cpu_s && row.after.rss_kib > 0);
-    console.log(mode, row.round, JSON.stringify(row.total),
+    console.log(name, row.round, JSON.stringify(row.total),
       'delivered/s', row.delivered_s.toFixed(2),
       'cpu_s', (row.after.cpu_s - row.before.cpu_s).toFixed(2),
       'end_rss_kib', row.after.rss_kib);
   }
 }
 
-for (const mode of modes) {
-  const group = rows.filter(row => row.mode === mode);
+for (const { name, group } of groups) {
   const ordered = field => group.map(field).sort((a, b) => a - b);
   const rates = ordered(row => row.delivered_s).map(n => n.toFixed(2));
   const p99 = ordered(row => row.total.p99_ms);
   const sum = field => group.reduce((n, row) => n + row.total[field], 0);
-  console.log(mode, 'min/median/max', rates.join('/'), 'median p99 ms', p99[1]?.toFixed(2),
+  console.log(name, 'min/median/max', rates.join('/'), 'median p99 ms', p99[1]?.toFixed(2),
     'delivered/deadline/cancelled/rejected',
     ['delivered', 'deadline', 'cancelled', 'rejected'].map(sum).join('/'));
   for (const phase of phases) {
@@ -50,5 +55,11 @@ for (const mode of modes) {
       return group.map(row => summarize(subset, row.replies.filter(r => ids.has(r.id))).delivered);
     });
     console.log(phase, 'delivered per round by tenant', JSON.stringify(byTenant));
+    if (protection) {
+      const offset = phases.indexOf(phase) * 4;
+      const rss = group.map(row =>
+        Math.max(...row.samples.slice(offset, offset + 4).map(point => point.rss_kib)));
+      console.log(phase, 'largest observed RSS KiB per round', rss.join('/'));
+    }
   }
 }

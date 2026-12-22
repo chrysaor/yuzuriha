@@ -42,3 +42,14 @@ export function summarize(jobs, replies) {
   times.sort((a, b) => a - b);
   return { ...counts, p99_ms: times[Math.ceil(times.length * .99) - 1] ?? null };
 }
+
+// Reject a silent gap or a probe spanning two phases. The samples
+// describe observed RSS, never an operating-system high-water mark.
+export function checkSamples(samples) {
+  assert.equal(samples.length, phases.length * 4);
+  for (const [i, point] of samples.entries()) {
+    assert.ok(point && Number.isSafeInteger(point.rss_kib) && point.rss_kib > 0);
+    const start = i * 250;
+    assert.ok(point.begin >= start && point.begin <= point.end && point.end < start + 250);
+  }
+}

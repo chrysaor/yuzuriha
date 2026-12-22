@@ -97,3 +97,60 @@ In recovery both tenants together received 484–498 of 500 with
 AdaptivePool. With no waiting queue, the adaptive policy cannot
 prioritize queued tenants. These results do not isolate scheduler cost
 or establish a general performance ranking.
+
+## Tenant protection experiment
+
+Before sampling, fix the comparison to three rounds of all six
+service and policy combinations in randomized order. Use the same
+2 ms trace and eight total slots. Compare unrestricted admission
+with a four-slot maximum for tenant zero throughout all phases.
+Tenant one retains access to all eight. Measure tenant one deliveries
+out of 250 scheduled during stalls, plus tenant zero deliveries out
+of 450 during skew to expose the cost of a static cap. Record the
+largest observed service RSS in each phase from four asynchronous
+samples, and the same counts and latency as the original experiment.
+This is a separate local experiment with no claim about automatic
+memory adjustment, peak RSS or enforced limits.
+
+```sh
+make load-protection > protection.jsonl
+node bench/workers/load/report.mjs --protection < protection.jsonl
+gzip -dc bench/workers/load/protection.jsonl.gz | node bench/workers/load/report.mjs --protection
+```
+
+The [burst check](policy-check.mjs) runs before each load profile. It
+holds four tenant-zero lookups, checks rejection of a fifth, admits
+four tenant-one calls, then checks rejection at the shared ceiling.
+AdaptivePool uses `Tenant.max`, Tokio adds an owned semaphore and Node
+tracks active tenant-zero calls. The limit applies even when the other
+tenant has no work. No service predicts which calls will stall.
+
+The protection profile launches a ps probe near the midpoint of each
+250 ms window. Both timestamps must lie inside that window. Missing or
+invalid samples invalidate the trial. Starting the probe can delay a
+scheduled send. Compare policies within this experiment, keeping the
+original runs with only two snapshots separate. CPU and RSS include
+the service process and all its threads. The load generator and ps
+processes are excluded.
+
+### Protection results
+
+The [raw trace](protection.jsonl.gz) contains 45,000 outcomes across
+18 runs and 360 in-trace RSS observations. All trials passed the reply
+checks. Base commit 79f3675 plus these changes, same hardware, software
+and uncontrolled host conditions as above. Each pair below lists
+unrestricted admission first and then the four-slot cap. Delivery counts
+sum all three rounds. RSS is the largest observation during stalls.
+
+| Service | Healthy tenant during stalls / 750 | Busy tenant during skew / 1,350 | Stall RSS KiB |
+| --- | ---: | ---: | ---: |
+| AdaptivePool | 472 → 748 | 1,344 → 960 | 2,144 → 2,128 |
+| Tokio | 542 → 748 | 1,348 → 966 | 2,144 → 2,144 |
+| Node | 285 → 750 | 1,339 → 1,003 | 98,032 → 97,936 |
+
+The cap protected the healthy tenant in all three implementations.
+It also rejected useful work during skew. AdaptivePool delivered 5,868
+requests across all phases without the cap and 5,844 with it. These
+results support testing policies that let healthy traffic borrow spare
+capacity. They do not establish an overall throughput or memory saving.
+The Rust processes ran native logic while Node hosted V8.

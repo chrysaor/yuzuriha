@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomInt } from 'node:crypto';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { budget, modes, phases, trace, summarize } from './trace.mjs';
+import { checkSamples, budget, modes, phases, trace, summarize } from './trace.mjs';
 
 const smoke = process.argv[2] === '--smoke';
-assert.ok(smoke || process.argv[2] === '--sample');
+const protection = process.argv[2] === '--protection';
+assert.ok(smoke || protection || process.argv[2] === '--sample');
 const count = smoke ? 24 : 500;
 const interval = 2;
 const jobs = trace(count, interval);
@@ -23,10 +25,20 @@ function sample(pid) {
   return { cpu_s, rss_kib: Number(rss) };
 }
 
+// Never block the sender on ps while the workload is running.
+const inspect = promisify(execFile);
+async function resident(pid, start) {
+  const begin = performance.now() - start;
+  const { stdout } = await inspect('/bin/ps', ['-o', 'rss=', '-p', String(pid)], { timeout: 1000 });
+  const end = performance.now() - start;
+  return { begin, end, rss_kib: Number(stdout.trim()) };
+}
+
 async function trial(mode, row) {
+  const flags = row.guard ? ['--guard'] : [];
   const child = mode === 'node'
-    ? spawn(process.execPath, [path('node.mjs')])
-    : spawn(path('../../target/release/warm'), [mode]);
+    ? spawn(process.execPath, [path('node.mjs'), ...flags])
+    : spawn(path('../../target/release/warm'), [mode, ...flags]);
   child.stderr.pipe(process.stderr);
   const closed = once(child, 'close').catch(() => [null, 'spawn failed']);
   child.stdin.on('error', () => child.kill('SIGKILL'));
@@ -40,6 +52,7 @@ async function trial(mode, row) {
     row.before = sample(child.pid);
     const start = performance.now();
     const wall = Date.now();
+    const probes = [];
     const receiving = (async () => {
       for await (const line of stream) {
         const end = performance.now() - start;
@@ -60,10 +73,17 @@ async function trial(mode, row) {
         await sleep(remaining);
       }
       if (child.killed || child.exitCode !== null) break;
+      if (protection && job.id % 125 === 62) {
+        probes.push(resident(child.pid, start).catch(() => null));
+      }
       row.sent.push(performance.now() - start);
       child.stdin.write([job.id, job.tenant, job.kind, wall + job.scheduled + budget].join(' ') + '\n');
     }
     const error = await receiving;
+    if (protection) {
+      row.samples = await Promise.all(probes);
+      checkSamples(row.samples);
+    }
     if (error) throw error;
     assert.equal(row.sent.length, jobs.length);
     assert.deepEqual(await closed, [0, null]);
@@ -83,13 +103,13 @@ async function trial(mode, row) {
 }
 
 for (let round = 1; round <= (smoke ? 1 : 3); round++) {
-  const order = [...modes];
+  const order = modes.flatMap(mode => (protection ? [false, true] : [false]).map(guard => ({ mode, guard })));
   for (let i = order.length - 1; i > 0; i--) {
     const j = randomInt(i + 1);
     [order[i], order[j]] = [order[j], order[i]];
   }
-  for (const mode of order) {
-    const row = { round, mode, count, interval, sent: [], replies: [] };
+  for (const { mode, guard } of order) {
+    const row = { round, mode, guard, count, interval, sent: [], replies: [] };
     try {
       await trial(mode, row);
     } catch (error) {

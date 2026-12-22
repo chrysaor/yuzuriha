@@ -46,6 +46,7 @@ fn report(id: usize, result: Result<usize, Failure<()>>) {
 async fn main() {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
+    let guard = std::env::args().nth(2).as_deref() == Some("--guard");
     let cfg = Tenant {
         base: CAP / 2,
         max: CAP,
@@ -53,7 +54,12 @@ async fn main() {
         queue: 0,
         routes: vec![CAP],
     };
-    let pool = AdaptivePool::new(CAP, vec![CAP], vec![cfg; 2]).unwrap();
+    let mut first = cfg.clone();
+    if guard {
+        first.max = CAP / 2;
+    }
+    let pool = AdaptivePool::new(CAP, vec![CAP], vec![first, cfg]).unwrap();
+    let first_slots = Arc::new(Semaphore::new(CAP / 2));
     let slots = Arc::new(Semaphore::new(CAP));
     let mut jobs = JoinSet::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -93,11 +99,22 @@ async fn main() {
                 Err(error) => panic!("{error}"),
             }
         } else if let Ok(permit) = slots.clone().try_acquire_owned() {
+            let local = if guard && tenant == 0 {
+                let Ok(slot) = first_slots.clone().try_acquire_owned() else {
+                    drop(permit);
+                    println!("{id} rejected");
+                    continue;
+                };
+                Some(slot)
+            } else {
+                None
+            };
             jobs.spawn(async move {
                 let result = match timeout_at(at, op()).await {
                     Ok(result) if Instant::now() < at => result.map_err(Failure::Upstream),
                     _ => Err(Failure::Deadline),
                 };
+                drop(local);
                 drop(permit);
                 report(id, result);
             });
@@ -110,4 +127,5 @@ async fn main() {
     }
     assert_eq!(pool.snapshot().active, 0);
     assert_eq!(slots.available_permits(), CAP);
+    assert_eq!(first_slots.available_permits(), CAP / 2);
 }
