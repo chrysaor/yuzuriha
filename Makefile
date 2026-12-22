@@ -85,3 +85,7 @@ isolation-check:
 worker-smoke worker-sample:
 	@cargo build --locked --release --manifest-path engine/Cargo.toml --example measure
 	@node bench/workers/run.mjs $(if $(filter worker-smoke,$@),--smoke)
+
+.PHONY: cgroup-check
+cgroup-check:
+	sh verification/cgroup.sh

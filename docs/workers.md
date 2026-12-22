@@ -104,3 +104,32 @@ completion and worker replacement tests. Require the [isolation gates](security.
 including OS containment, continuous memory enforcement and independent
 review before changing trust policy. A failed gate blocks promotion even
 if throughput improves. Keep the core Tokio-only and independently releasable.
+
+## Memory budget experiments
+
+The [scheduler test](../src/adaptive/memory.rs) models a single host
+controller for a pool dedicated to worker slots. It divides the total
+worker budget by a fixed slot reservation, rounding down and capping at
+the original pool size. Include active reservations in that budget.
+Subtract the non-worker baseline, queue storage and safety margin once.
+Using free memory alone would count running workers against capacity twice.
+
+A lower target stops new grants immediately, even down to zero. Existing
+grants can finish. Waiters retain queue limits and deadlines. Two
+consecutive samples above the current limit restore one slot and wake
+eligible work outside the scheduler lock. The test uses synthetic samples
+and 96 MiB per slot for arithmetic only. It creates no processes and
+changes no public API. A production host would need measured worker costs,
+a sampling policy and separate enforcement for already running workers.
+
+### Optional Linux cgroup check
+
+Run `make cgroup-check NODE_IMAGE=sha256:…` with the full ID of a trusted
+local Linux Node image on Docker with cgroup v2 and swap accounting.
+The [probe](../verification/cgroup.sh) uses no mounts or network and
+checks the effective 96 MiB memory limit and zero swap before allocating.
+A 128 MiB typed array must trigger Docker's OOM flag and exit 137 before
+a result appears. A fresh container with a 1 MiB array must return 42.
+This checks the Docker host using Node's V8. The Rust engine still has
+only the separate [RSS checkpoint](../engine/README.md#resident-memory-checkpoint)
+for resident memory. Neither experiment enables untrusted execution.

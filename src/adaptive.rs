@@ -504,3 +504,6 @@ mod tests {
         drained(&p);
     }
 }
+
+#[cfg(test)]
+mod memory;
