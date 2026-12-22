@@ -280,6 +280,9 @@ async fn run(
     if lookup.is_some() {
         extensions.push(lookup::lookup_bridge::init());
     }
+    // Declare the scope before the runtime so the isolate is disposed
+    // before restoring an outer turn's hook, even on cancellation.
+    let _promise_scope;
     let mut js = JsRuntime::try_new(RuntimeOptions {
         extensions,
         create_params: pressure
@@ -337,7 +340,7 @@ async fn run(
     if Instant::now() >= deadline {
         return Err(Error::Deadline);
     }
-    promises::arm(js.v8_isolate())?;
+    _promise_scope = promises::arm(js.v8_isolate())?;
     guard.arm(js.v8_isolate().thread_safe_handle())?;
     let outcome = tokio::time::timeout_at(deadline.into(), async {
         if Instant::now() >= deadline {
@@ -366,3 +369,6 @@ async fn run(
     }
     outcome.map_err(|_| Error::Deadline)?
 }
+
+#[cfg(test)]
+mod overlap;

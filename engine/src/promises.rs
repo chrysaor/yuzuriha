@@ -1,7 +1,12 @@
-//! Each worker thread owns exactly one fresh isolate for one invocation.
+//! Match the budget to the currently entered isolate. On a single thread
+//! nested turns must unwind in reverse order before the parent resumes.
 use crate::{Error, PROMISE_LIMIT};
 use deno_core::v8;
-use std::cell::{Cell, OnceCell};
+use std::{
+    cell::{Cell, RefCell},
+    marker::PhantomData,
+    rc::Rc,
+};
 
 struct Budget {
     count: Cell<usize>,
@@ -9,19 +14,30 @@ struct Budget {
 }
 
 thread_local! {
-    static BUDGET: OnceCell<Budget> = const { OnceCell::new() };
+    static BUDGET: RefCell<Option<Budget>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn arm(isolate: &mut v8::Isolate) -> Result<(), Error> {
-    BUDGET.with(|slot| {
-        slot.set(Budget {
-            count: Cell::new(0),
-            handle: isolate.thread_safe_handle(),
-        })
-        .map_err(|_| Error::Worker)
+// Keep restoration on the owning thread without allocating per turn.
+#[must_use]
+pub(crate) struct Scope(Option<Budget>, PhantomData<Rc<()>>);
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        BUDGET.replace(self.0.take());
+    }
+}
+
+pub(crate) fn arm(isolate: &mut v8::Isolate) -> Result<Scope, Error> {
+    let budget = Budget {
+        count: Cell::new(0),
+        handle: isolate.thread_safe_handle(),
+    };
+    let outer = BUDGET.with(|slot| {
+        let mut slot = slot.try_borrow_mut().map_err(|_| Error::Worker)?;
+        Ok::<_, Error>(Scope(slot.replace(budget), PhantomData))
     })?;
     isolate.set_promise_hook(on_promise);
-    Ok(())
+    Ok(outer)
 }
 
 // Do not enter JS, allocate, borrow mutably or panic in this V8 callback.
@@ -34,7 +50,8 @@ extern "C" fn on_promise(
         return;
     }
     let _ = BUDGET.try_with(|slot| {
-        if let Some(budget) = slot.get()
+        if let Ok(active) = slot.try_borrow()
+            && let Some(budget) = active.as_ref()
             && first_excess(&budget.count)
         {
             budget.handle.terminate_execution();
@@ -43,7 +60,11 @@ extern "C" fn on_promise(
 }
 
 pub(crate) fn exceeded() -> bool {
-    BUDGET.with(|slot| slot.get().is_some_and(|b| b.count.get() > PROMISE_LIMIT))
+    BUDGET.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|b| b.count.get() > PROMISE_LIMIT)
+    })
 }
 
 // Latch the first overrun even if the engine produces additional events

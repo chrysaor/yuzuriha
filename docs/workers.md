@@ -28,6 +28,31 @@ and a mean 50 ms wait, the system needs about 500 concurrent waits.
    warm services under the [load protocol](design.md#proposed-validation-gates).
    Publish raw outcomes including overload and failures.
 
+## Nested overlap experiment
+
+Run `cargo test --locked --manifest-path engine/Cargo.toml --lib overlap`.
+The [test](../engine/src/overlap.rs) uses one OS thread for both actor turns
+and a current-thread Tokio runtime. Watchdogs run on separate threads.
+A and B have distinct isolates, one host-selected route each and separate
+one-use lookup grants. Actor admission has two slots, one per actor, with
+no waiting queue. A second turn for A must fail while its first is held.
+
+A signals entry from its Rust lookup and waits for an explicit reply.
+Only then may B start. B must finish before A receives a reply. The test
+resumes or cancels A, rejects delivery after cancellation, and checks
+that both pools drain. Each actor can create 2,300 promises without
+exhausting the other's 4,096 budget. B can exhaust its own budget without
+poisoning A. A can also exhaust its budget across the suspension point.
+
+This is a test-only proof for two fixed actors in one reviewed domain.
+The pinned V8 binding requires entered isolates to be dropped in reverse
+creation order. A stays suspended until B is disposed, even if A becomes
+ready earlier. Never poll the two futures interchangeably or use an
+unordered task set for this design. No throughput improvement is inferred.
+The public runner still joins a fresh thread per turn. A general worker
+still needs bounded queues, shutdown and restart handling, completion
+identity checks, process limits and independent review.
+
 ## What to measure
 
 | Task | Current Yuzuriha | Node worker baseline | Evidence needed |
