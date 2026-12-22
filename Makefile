@@ -30,6 +30,15 @@ loopback:
 scheduler-smoke:
 	cargo run --locked --manifest-path bench/Cargo.toml --bin scheduler -- --smoke > /dev/null
 
+.PHONY: downstream-check
+downstream-check:
+	@set -e; for app in fixed adaptive; do \
+		manifest=verification/downstream/$$app/Cargo.toml; \
+		cargo fmt --manifest-path $$manifest --check; \
+		cargo clippy --manifest-path $$manifest --locked --all-targets -- -D warnings; \
+		cargo +1.85.0 test --manifest-path $$manifest --locked; \
+	done
+
 .PHONY: consumer
 consumer:
 	sh verification/package.sh

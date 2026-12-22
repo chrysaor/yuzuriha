@@ -166,6 +166,8 @@ into the Tokio admission library.
 ## Verify and contribute
 
 Run `make verify` for formatting, Clippy, tests, docs and scheduler checks.
+Run `make downstream-check` to test the published crate in
+[two independent consumers](https://github.com/chrysaor/yuzuriha/blob/main/verification/downstream/README.md).
 Run `make loopback` for a short local HTTP comparison. The
 [benchmark guide](https://github.com/chrysaor/yuzuriha/blob/main/bench/README.md)
 explains what each measurement covers.
