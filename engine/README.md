@@ -159,14 +159,25 @@ Fresh children under the same heap policy must return 42.
 
 ## ArrayBuffer budget
 
+`execute_with_buffer_guard` adds a host-selected allocator to the
+disposable heap guard. The worker calls `WorkerBuffers::create` after
+trust and input validation. The host supplies a fresh accounting state
+for each process. After runtime teardown, a latched denial overrides any
+actor result with `Error::BufferLimit`, even if the actor caught the
+allocation error. An expired deadline still takes priority. This check
+does not undo earlier host calls.
+
 On macOS and Linux the [allocator fixture](tests/supervisor/buffers.rs)
-starts one disposable Deno isolate with the pinned non-sandbox V8 build.
+runs reviewed TypeScript through that entry point on the pinned
+non-sandbox V8 build.
 Its allocator reserves bytes atomically before allocating fixed backing
 stores and releases them on failure or free. With two live 3 MiB typed
 arrays, a third must fail under the 8 MiB total. A separate per-allocation
 limit rejects a fixed buffer or a resizable maximum above 8 MiB. Teardown
 must return the byte count to zero before the supervisor accepts success.
 
+V8 can reject oversized individual requests before calling the allocator.
+Those errors can be caught without setting the aggregate denial flag.
 This allocator is test-only. V8 can use other allocation paths for
 resizable stores, WebAssembly and host-provided memory. The ordinary
 runner has no aggregate buffer quota. Revisit the allocator interface
@@ -180,11 +191,18 @@ imports only the stripped supervisor executable and its system libraries
 into a temporary local image. The [probe](../verification/cgroup.sh)
 uses no network or host mounts. Each worker checks the 96 MiB
 [memory.max](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)
-and zero swap before starting the reviewed actor. Its lookup signals
-readiness immediately before the actor fills a typed array. The 128 MiB
+and zero swap, plus soft and hard CPU limits of one and three seconds.
+The first two workers signal readiness before filling a typed array. The 128 MiB
 case must produce an OOM kill and no result. A new 1 MiB case must
 return 42. This limit covers memory charged to the container. It does
 not set a tenant-wide quota across independent workers.
+
+Five more containers run the same guarded actor under these limits.
+Each holds 6 MiB of typed arrays across a lookup and uses a five-second
+turn deadline. The parent checks distinct exit codes for buffer, promise,
+output and heap rejection, with no result after readiness. A fresh worker
+must return 42. The parent bounds polling and removes a stalled container.
+A crash or OOM kill fails these five cases.
 
 ## Resident memory checkpoint
 

@@ -123,9 +123,11 @@ mode must stay closed. No switch enables untrusted work.
 
 **Decision — disabled.** No independent reviewer has approved a configuration.
 The [Linux worker test](../engine/README.md#linux-worker-memory-limit)
-checks a per-container memory limit. A separate [allocator test](../engine/README.md#arraybuffer-budget)
-bounds fixed backing stores in a disposable isolate. Neither policy is
-installed by the ordinary runner. Tenant-wide quotas remain unverified. The opt-in
+combines CPU and container memory limits with a disposable TypeScript
+worker, a [fixed backing store budget](../engine/README.md#arraybuffer-budget),
+a heap guard, promise and output limits and an external watchdog.
+Other external allocations can still consume the container budget.
+The ordinary runner does not install these process or allocator controls. Tenant-wide quotas remain unverified. The opt-in
 [heap guard](../engine/README.md#disposable-worker-heap-guard) checks V8
 pressure in a disposable child and cannot guarantee a hard ceiling. The
 [supervisor fixture](../engine/README.md#worker-recovery) checks process

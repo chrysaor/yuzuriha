@@ -55,6 +55,8 @@ pub enum Error {
     PromiseLimit,
     /// V8 reported heap pressure in a disposable worker.
     HeapLimit,
+    /// The disposable worker denied a backing-store allocation.
+    BufferLimit,
     /// Module evaluation failed.
     Module,
     /// The promise rejected or could not make progress.
@@ -99,7 +101,14 @@ impl PreparedActor {
         lookup: Option<Lookup>,
         deadline: Instant,
     ) -> Result<String, Error> {
-        dispatch(trust, || Ok(self.0.clone()), input, lookup, deadline, false)
+        dispatch(
+            trust,
+            || Ok(self.0.clone()),
+            input,
+            lookup,
+            deadline,
+            Policy::Default,
+        )
     }
 
     /// Use the [disposable worker heap guard](execute_with_heap_guard).
@@ -111,7 +120,14 @@ impl PreparedActor {
         lookup: Option<Lookup>,
         deadline: Instant,
     ) -> Result<String, Error> {
-        dispatch(trust, || Ok(self.0.clone()), input, lookup, deadline, true)
+        dispatch(
+            trust,
+            || Ok(self.0.clone()),
+            input,
+            lookup,
+            deadline,
+            Policy::Heap,
+        )
     }
 }
 
@@ -158,7 +174,14 @@ pub fn execute_until(
     lookup: Option<Lookup>,
     deadline: Instant,
 ) -> Result<String, Error> {
-    dispatch(trust, || transform(source), input, lookup, deadline, false)
+    dispatch(
+        trust,
+        || transform(source),
+        input,
+        lookup,
+        deadline,
+        Policy::Default,
+    )
 }
 
 /// Run a reviewed turn with a V8 heap guard in a disposable process.
@@ -175,7 +198,55 @@ pub fn execute_with_heap_guard(
     lookup: Option<Lookup>,
     deadline: Instant,
 ) -> Result<String, Error> {
-    dispatch(trust, || transform(source), input, lookup, deadline, true)
+    dispatch(
+        trust,
+        || transform(source),
+        input,
+        lookup,
+        deadline,
+        Policy::Heap,
+    )
+}
+
+/// Host callbacks for one disposable worker. Never share the denial flag
+/// across turns. The allocator and its accounting must outlive all stores.
+pub struct WorkerBuffers {
+    /// Construct the allocator on the isolate thread after trust checks.
+    pub create: fn() -> v8::UniqueRef<v8::Allocator>,
+    /// Report any denied allocation, including errors caught by the actor.
+    pub denied: fn() -> bool,
+}
+
+enum Policy {
+    Default,
+    Heap,
+    Buffered(WorkerBuffers),
+}
+
+/// Run a reviewed actor with the [heap guard](execute_with_heap_guard)
+/// and a host-supplied buffer allocator. Use only in a supervised, single-use
+/// process. The host must also bound memory outside the allocator.
+pub fn execute_with_buffer_guard(
+    trust: Trust,
+    source: &str,
+    input: &str,
+    lookup: Option<Lookup>,
+    deadline: Instant,
+    buffers: WorkerBuffers,
+) -> Result<String, Error> {
+    dispatch(
+        trust,
+        || transform(source),
+        input,
+        lookup,
+        deadline,
+        Policy::Buffered(buffers),
+    )
+}
+
+struct HeapGuard {
+    pressure: Rc<Cell<bool>>,
+    allocator: Option<fn() -> v8::UniqueRef<v8::Allocator>>,
 }
 
 fn dispatch<M: Into<deno_core::ModuleCodeString> + Send>(
@@ -184,7 +255,7 @@ fn dispatch<M: Into<deno_core::ModuleCodeString> + Send>(
     input: &str,
     mut lookup: Option<Lookup>,
     deadline: Instant,
-    guard_heap: bool,
+    policy: Policy,
 ) -> Result<String, Error> {
     if trust != Trust::Reviewed {
         return Err(Error::UnsupportedTrust);
@@ -224,16 +295,31 @@ fn dispatch<M: Into<deno_core::ModuleCodeString> + Send>(
                 if Instant::now() >= deadline {
                     return Err(Error::Deadline);
                 }
-                let pressure = guard_heap.then(|| Rc::new(Cell::new(false)));
+                let heap = match &policy {
+                    Policy::Default => None,
+                    Policy::Heap => Some(HeapGuard {
+                        pressure: Rc::default(),
+                        allocator: None,
+                    }),
+                    Policy::Buffered(buffers) => Some(HeapGuard {
+                        pressure: Rc::default(),
+                        allocator: Some(buffers.create),
+                    }),
+                };
                 let result = runtime.block_on(run(
                     module.into(),
                     input,
                     lookup,
                     deadline,
                     guard,
-                    pressure.clone(),
+                    heap.as_ref(),
                 ));
-                if pressure.is_some_and(|flag| flag.get()) {
+                if let Policy::Buffered(buffers) = policy
+                    && (buffers.denied)()
+                {
+                    return Err(Error::BufferLimit);
+                }
+                if heap.is_some_and(|guard| guard.pressure.get()) {
                     return Err(Error::HeapLimit);
                 }
                 result
@@ -266,7 +352,7 @@ async fn run(
     lookup: Option<Lookup>,
     deadline: Instant,
     guard: watchdog::Guard,
-    pressure: Option<Rc<Cell<bool>>>,
+    heap: Option<&HeapGuard>,
 ) -> Result<String, Error> {
     let filter = Extension {
         name: "yuzuriha_fixture",
@@ -285,13 +371,18 @@ async fn run(
     let _promise_scope;
     let mut js = JsRuntime::try_new(RuntimeOptions {
         extensions,
-        create_params: pressure
-            .as_ref()
-            .map(|_| v8::Isolate::create_params().heap_limits(0, WORKER_HEAP_BYTES)),
+        create_params: heap.map(|config| {
+            let params = v8::Isolate::create_params().heap_limits(0, WORKER_HEAP_BYTES);
+            match config.allocator {
+                Some(create) => params.array_buffer_allocator(create()),
+                None => params,
+            }
+        }),
         ..Default::default()
     })
     .map_err(|_| Error::Worker)?;
-    if let Some(flag) = pressure {
+    if let Some(config) = heap {
+        let flag = config.pressure.clone();
         let handle = js.v8_isolate().thread_safe_handle();
         js.add_near_heap_limit_callback(move |current, _| {
             // One bounded allowance for termination, never compound it.

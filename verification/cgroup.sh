@@ -23,9 +23,9 @@ probe() {
     expected_state=$2
     expected_output=$3
     if [ "$entry" = /worker ]; then
-        set -- "cgroup-$size"
+        set -- --ulimit cpu=1:3 --ulimit core=0:0 --entrypoint "$entry" "$image" "cgroup-$size"
     else
-        set -- -e '
+        set -- --entrypoint "$entry" "$image" -e '
         const fs = require("node:fs");
         const read = name => fs.readFileSync("/sys/fs/cgroup/" + name, "utf8").trim();
         if (read("memory.max") !== "100663296" || read("memory.swap.max") !== "0")
@@ -38,7 +38,7 @@ probe() {
     fi
     id=$(docker create --pull=never --network none --read-only --cap-drop ALL \
         --security-opt no-new-privileges --user 65534:65534 --pids-limit 32 \
-        --memory 96m --memory-swap 96m --cpus 1 --entrypoint "$entry" "$image" "$@")
+        --memory 96m --memory-swap 96m --cpus 1 "$@")
     docker start "$id" >/dev/null
     for _ in 1 2 3 4 5 6 7 8 9 10; do
         state=$(docker inspect --format '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$id")
@@ -48,7 +48,7 @@ probe() {
         esac
     done
     output=$(docker logs "$id")
-    printf 'buffer_mib=%s state=%s output=%s\n' "$size" "$state" "$output"
+    printf 'case=%s state=%s output=%s\n' "$size" "$state" "$output"
     test "$state" = "$expected_state"
     test "$output" = "$expected_output"
     cleanup
@@ -57,3 +57,12 @@ probe() {
 probe 128 'exited true 137' 'ready'
 probe 1 'exited false 0' 'ready
 42'
+
+if [ "$entry" = /worker ]; then
+    probe guard-buffers 'exited false 30' 'ready'
+    probe guard-promises 'exited false 31' 'ready'
+    probe guard-output 'exited false 32' 'ready'
+    probe guard-heap 'exited false 33' 'ready'
+    probe guard-healthy 'exited false 0' 'ready
+42'
+fi

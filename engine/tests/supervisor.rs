@@ -114,10 +114,7 @@ mod address_space;
 fn worker_command(role: &str) -> Command {
     let exe = std::env::current_exe().unwrap();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if matches!(
-        role,
-        "cpu" | "healthy" | "buffers" | "as-large" | "as-small"
-    ) {
+    if role.starts_with("guard-") || matches!(role, "cpu" | "healthy" | "as-large" | "as-small") {
         // Install limits only in the disposable process. exec preserves its
         // PID so the parent observes the worker signal and owns the reap.
         let mut command = Command::new("/bin/sh");
@@ -252,6 +249,8 @@ impl Turn {
                 "expected CPU limit before wall cutoff"
             );
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        buffers::check_exit(role, status);
         if role == "as-large" {
             match status.code() {
                 Some(24) => println!("address_space_rejection=RangeError"),
@@ -338,7 +337,12 @@ mod launch;
 fn main() {
     match std::env::args().nth(1).as_deref() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        Some("buffers") => return buffers::child(),
+        Some(role) if role.starts_with("guard-") => return buffers::child(role, false),
+        #[cfg(target_os = "linux")]
+        Some(role) if role.starts_with("cgroup-guard-") => {
+            resident::check_cgroup();
+            return buffers::child(role.strip_prefix("cgroup-").unwrap(), true);
+        }
         #[cfg(target_os = "linux")]
         Some(role @ ("cgroup-128" | "cgroup-1")) => return resident::cgroup(role),
         #[cfg(any(target_os = "macos", target_os = "linux"))]

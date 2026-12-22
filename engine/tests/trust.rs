@@ -8,8 +8,8 @@ use std::{
 };
 use yuzuriha::{AdaptivePool, Tenant};
 use yuzuriha_engine::{
-    Error, JSON_LIMIT, Lookup, PROMISE_LIMIT, PreparedActor, Trust, execute, execute_until,
-    execute_with_heap_guard, execute_with_lookup,
+    Error, JSON_LIMIT, Lookup, PROMISE_LIMIT, PreparedActor, Trust, WorkerBuffers, execute,
+    execute_until, execute_with_buffer_guard, execute_with_heap_guard, execute_with_lookup,
 };
 
 const SOURCE: &str = include_str!("../../typescript/examples/lookup.ts");
@@ -71,6 +71,20 @@ fn untrusted_stays_disabled_across_reviewed_turns() {
         );
         assert_eq!(
             prepared.execute_with_heap_guard(Trust::Untrusted, INPUT, Some(grant()), deadline()),
+            denied
+        );
+        assert_eq!(
+            execute_with_buffer_guard(
+                Trust::Untrusted,
+                SOURCE,
+                INPUT,
+                Some(grant()),
+                deadline(),
+                WorkerBuffers {
+                    create: || panic!("allocator created before trust check"),
+                    denied: || panic!("allocator queried before trust check"),
+                }
+            ),
             denied
         );
         // Trust is checked before deadlines, input decoding or compilation.
