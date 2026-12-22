@@ -79,3 +79,8 @@ isolation-check:
 	case "$$(uname -s)" in Darwin|Linux) cargo test --locked --manifest-path engine/Cargo.toml --test supervisor -- --resident ;; esac
 	$(MAKE) broker-check
 	@echo "Reviewed fixture checks passed. Untrusted execution remains disabled."
+
+.PHONY: worker-smoke worker-sample
+worker-smoke worker-sample:
+	@cargo build --locked --release --manifest-path engine/Cargo.toml --example measure
+	@node bench/workers/run.mjs $(if $(filter worker-smoke,$@),--smoke)

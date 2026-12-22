@@ -222,3 +222,5 @@ An operation may borrow local data when awaited in scope. An owned, Send,
 static job may move to a Tokio task after the original pool or lane is dropped.
 Poll both kinds with Tokio time enabled. The [consumer tests](../tests/api.rs)
 check these lifetimes, rejection precedence and the upstream error source.
+
+See the [worker roadmap and comparison](workers.md) for reviewed TypeScript execution, integration costs and security gates.

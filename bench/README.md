@@ -107,3 +107,5 @@ without a queue. Timing and drain values are virtual. The test requires a
 successful return, exact accounting and complete recovery of reservations.
 
 See the [first local baseline and qualification criteria](results/e50f325/README.md).
+
+See [reviewed worker measurements](workers/README.md) for the separate TypeScript lifecycle comparison.
