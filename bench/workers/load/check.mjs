@@ -1,5 +1,5 @@
 import { checkRun } from './limited.mjs';
-import { median, pairedRatio, pairedDeliveryChange } from './paired.mjs';
+import { median, pairedRatio, pairedDeliveryChange, queueTarget } from './paired.mjs';
 import { Admission, Waiting } from './admission.mjs';
 // Validate the entire run before publishing a phase count.
 import assert from 'node:assert/strict';
@@ -255,3 +255,10 @@ assert.deepEqual(pairedDeliveryChange(peers, improved, 250), { median: -50, ci95
 assert.throws(() => pairedDeliveryChange(improved, peers.toReversed(), 250));
 assert.throws(() => pairedDeliveryChange(improved, peers, 100));
 assert.throws(() => pairedDeliveryChange(improved, peers, 0));
+
+assert.equal(queueTarget(4995, 4995, { median: 1 }), 'met');
+assert.equal(queueTarget(4994, 5000, { median: 1.1 }), 'missed');
+assert.equal(queueTarget(5000, 4994, { median: 1.1 }), 'missed');
+assert.equal(queueTarget(5000, 5000, { median: .999 }), 'missed');
+assert.equal(queueTarget(5000, 5000, null), 'inconclusive');
+assert.throws(() => queueTarget(5001, 5000, { median: 1 }));

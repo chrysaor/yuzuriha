@@ -53,3 +53,13 @@ function bootstrap(values) {
   const rank = p => samples[Math.ceil(p * samples.length) - 1];
   return { median: median(values), ci95: [rank(.025), rank(.975)] };
 }
+
+// Both cohorts contain 250 offers per round for 20 rounds. Never pool
+// the phases: spare successes in one cannot compensate for the other.
+export function queueTarget(stall, slow, ratio) {
+  for (const count of [stall, slow]) {
+    assert.ok(Number.isSafeInteger(count) && count >= 0 && count <= 5000);
+  }
+  if (ratio === null) return 'inconclusive';
+  return stall >= 4995 && slow >= 4995 && ratio.median >= 1 ? 'met' : 'missed';
+}

@@ -1,5 +1,5 @@
 // Recompute every local sample from replies, including late deliveries.
-import { median, pairedRatio, pairedDeliveryChange } from './paired.mjs';
+import { median, pairedRatio, pairedDeliveryChange, queueTarget } from './paired.mjs';
 import { checkRun } from './limited.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -24,6 +24,10 @@ const groups = comparison
         (protection ? row.guard === guard : !row.guard)),
     })));
 assert.equal(rows.length, rounds * groups.length);
+for (const row of rows) {
+  assert.equal(row.failure, undefined,
+    `round ${row.round} ${row.policy ?? row.mode} failed: ${row.failure}`);
+}
 if (limited) checkRun(rows);
 else assert.ok(rows.every(row => row.image === undefined));
 if (paired || limited) {
@@ -40,7 +44,6 @@ if (paired || limited) {
 for (const { name, group } of groups) {
   assert.deepEqual(group.map(row => row.round), Array.from({ length: rounds }, (_, i) => i + 1));
   for (const row of group) {
-    assert.equal(row.failure, undefined);
     if (protection) checkSamples(row.samples);
     assert.equal(row.count, 500);
     assert.equal(row.interval, 2);
@@ -78,8 +81,10 @@ for (const { name, group } of groups) {
   }
 }
 
-const shared = new Map();
+const baselineSamples = new Map();
+const queueStudy = ['--limited-queue', '--limited-headroom'].includes(process.argv[2]);
 for (const { name, group } of groups) {
+  const peerTotals = {};
   const rates = group.map(row => row.delivered_s);
   const range = [Math.min(...rates), median(rates), Math.max(...rates)];
   const p99 = group.map(row => row.total.p99_ms);
@@ -116,9 +121,10 @@ for (const { name, group } of groups) {
         const total = delivered[tenant].reduce((a, b) => a + b, 0);
         const key = phase + '/' + tenant;
         console.log(name, key, 'timely', total + '/' + (offered * group.length));
-        if (name === 'shared') shared.set(key, sample);
-        else console.log(name, key, 'change vs shared (pp)',
-          JSON.stringify(pairedDeliveryChange(sample, shared.get(key), offered)));
+        if (tenant === 1) peerTotals[phase] = total;
+        if (name === selected[0]) baselineSamples.set(key, sample);
+        else console.log(name, key, 'change vs', selected[0], '(pp)',
+          JSON.stringify(pairedDeliveryChange(sample, baselineSamples.get(key), offered)));
       }
     }
     const slowPeer = phase === 'slow' && selected?.includes('elastic');
@@ -131,8 +137,8 @@ for (const { name, group } of groups) {
       console.log(name, phase, 'target p99 ms by round',
         byTenant[tenant].map(r => r.p99_ms?.toFixed(2) ?? 'none').join('/'));
     }
-    if (usesQueue(name) && (phase === 'recovery' || phase === 'slow')) {
-      const tenant = Number(phase === 'slow');
+    if (usesQueue(name) && (phase === 'recovery' || phase === 'slow' || (queueStudy && phase === 'stall'))) {
+      const tenant = Number(phase !== 'recovery');
       const waits = group.map(row => {
         const sorted = row.replies
           .filter(({ id }) => jobs[id].phase === phase && jobs[id].tenant === tenant)
@@ -140,6 +146,7 @@ for (const { name, group } of groups) {
         return sorted[Math.ceil(.99 * sorted.length) - 1];
       });
       console.log(name, phase, 'tenant', tenant, 'p99 admission wait us by round', waits.join('/'));
+      if (queueStudy) console.log(name, phase, 'median p99 admission wait us', median(waits));
       console.log(name, phase, 'tenant', tenant, 'deadlines by round',
         byTenant[tenant].map(r => r.deadline).join('/'));
     }
@@ -149,6 +156,11 @@ for (const { name, group } of groups) {
         Math.max(...row.samples.slice(offset, offset + 4).map(point => point.rss_kib)));
       console.log(phase, 'largest observed RSS KiB per round', rss.join('/'));
     }
+  }
+  if (queueStudy && name !== selected[0]) {
+    const ratio = pairedRatio(group, groups[0].group);
+    console.log(name, 'overall throughput ratio vs dynamic', JSON.stringify(ratio));
+    console.log(name, 'queue target', queueTarget(peerTotals.stall, peerTotals.slow, ratio));
   }
 }
 

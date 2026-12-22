@@ -229,6 +229,101 @@ host and sent some arrivals up to 33.66 ms late. Scheduled deadlines
 include this delay. The run cannot establish a universal default or
 rank these policies against a different runtime.
 
+### Bounded queues with dynamic admission
+
+Run `make load-limited-queue > target/limited-queue.jsonl` with the
+same images and replay with `node bench/workers/load/report.mjs --limited-queue < target/limited-queue.jsonl`.
+Keep the dynamic policy, eight active slots, 20 ms threshold, scheduled
+100 ms deadlines and five phases unchanged. In 20 randomized rounds
+compare immediate rejection with eight and sixteen waiting tickets
+**per tenant**. Neither tenant gets priority based on the scenario.
+There are no retries. The existing public pool handles all admission.
+
+The target is at least 4,995 timely healthy-tenant replies out of 5,000
+in **each** of stall and slow consumption, with a median paired overall
+throughput ratio of at least 1.0 versus immediate rejection. Report
+recovery, skew and tail latency alongside these point estimates. This
+is a sample target. A zero baseline makes
+the throughput test inconclusive.
+
+Queued profiles record microseconds from submission to first operation
+poll, or to observed expiration if work never starts. Immediate rejection
+and already expired input record zero. Retain the original deadline
+across admission and execution. Check that both queues and the active
+pool drain before each worker exits.
+
+#### Results with eight or sixteen waiting tickets
+
+The [first attempt](limited-queue-pilot.jsonl.gz) retained all 60
+rows. The final clock probe for the eight-ticket worker in round 3
+exceeded 5 ms, so the report rejects the entire attempt. The
+[complete repeat](limited-queue.jsonl.gz) used the same limits, image
+IDs and host as the policy comparison above. Base revision `8e06df9`
+plus the queue driver. All 150,000 arrivals had one validated outcome.
+All six orders occurred. The largest observed send delay was 14.46 ms.
+
+| Waiting per tenant | Median delivered/s/core | Median successful p99 ms | Delivered | Deadline | Cancelled | Rejected |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 413.65 | 44.06 | 41,520 | 822 | 311 | 7,347 |
+| 8 | 410.86 | 91.45 | 41,667 | 2,881 | 743 | 4,709 |
+| 16 | 396.76 | 65.97 | 40,357 | 6,745 | 1,123 | 1,775 |
+
+Healthy deliveries during stalls rose from 4,955 to 5,000 with either
+queue. During slow consumption they rose from 4,744 to 5,000. Each
+phase offered 5,000 healthy requests. During recovery both tenants
+together received 9,735, 9,814 and 9,956 of 10,000 respectively.
+The median paired throughput ratios were 0.994 (95% interval
+0.989–0.996) and 0.959 (0.958–0.961). Throughput includes drain time,
+so more total successes can still yield a lower rate. The successful
+p99 excludes expired work. A lower p99 with sixteen tickets came with
+more than twice as many deadline misses as with eight.
+
+#### Follow-up with smaller queues
+
+The symmetric eight- and sixteen-ticket queues met both delivery
+thresholds but missed the throughput target. In slow consumption
+tenant zero delivered 1,853 and 401 timely replies respectively out of
+5,000, down from 2,096 without a queue. Test two alternatives in a new
+20-round comparison against a new immediate-rejection control. Keep
+the same target, workload and limits. Run `make load-limited-headroom`
+and replay its output with `report.mjs --limited-headroom`.
+
+- `queue4` allows four waiting tickets per tenant.
+- `peer8` allows eight waiting tickets only for tenant one. Tenant zero
+  can borrow slots as before but cannot queue. The host chooses this
+  asymmetry at configuration time, before any traffic. This assumes a
+  designated protected tenant and cannot establish symmetric protection.
+
+The [follow-up](limited-headroom.jsonl.gz) validated 150,000 arrivals
+on the same host and images, using the updated worker in this revision.
+Five of the six possible orders occurred. The maximum observed send
+delay was 13.57 ms. No failed or discarded rounds.
+
+| Waiting tickets (zero / one) | Median delivered/s/core | Median successful p99 ms | Delivered | Deadline | Cancelled | Rejected |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 / 0 | 412.46 | 44.15 | 41,471 | 824 | 342 | 7,363 |
+| 4 / 4 | 418.57 | 81.43 | 42,411 | 1,433 | 562 | 5,594 |
+| 0 / 8 | 415.46 | 44.19 | 41,768 | 818 | 324 | 7,090 |
+
+| Timely deliveries | Offered | 0 / 0 | 4 / 4 | 0 / 8 |
+| --- | ---: | ---: | ---: | ---: |
+| Normal, both | 10,000 | 9,988 | 10,000 | 9,985 |
+| Skew, tenant zero | 9,000 | 8,994 | 8,998 | 8,990 |
+| Stall, tenant one | 5,000 | 4,938 | 4,957 | 5,000 |
+| Recovery, both | 10,000 | 9,739 | 9,972 | 9,738 |
+| Slow consumer, tenant zero | 5,000 | 2,073 | 2,487 | 2,055 |
+| Slow consumer, tenant one | 5,000 | 4,739 | 4,997 | 5,000 |
+
+Four waiting tickets per tenant raised throughput to 1.015× the
+control (95% paired interval 1.013–1.016) but missed the stall target.
+Only 0 / 8 met the combined target. Its paired ratio was 1.006×
+(1.004–1.012). Tenant one's median round p99 admission wait was
+79 µs during stalls and 1.16 ms during slow consumption. Across all
+phases tenant zero delivered 41 fewer results than the control.
+Use this configuration only when the host explicitly prioritizes
+tenant one. The short synthetic trace on shared hardware cannot
+establish a production reliability guarantee.
+
 ## Local reproduction
 
 Run from the root on a POSIX host with Node 24, the pinned Rust toolchain

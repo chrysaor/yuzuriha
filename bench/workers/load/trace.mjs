@@ -55,7 +55,7 @@ export function checkSamples(samples) {
   }
 }
 
-export const usesQueue = policy => ['queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
+export const usesQueue = policy => ['queue4', 'peer8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
 
 export function profile(flag) {
   switch (flag) {
@@ -68,6 +68,10 @@ export function profile(flag) {
     case '--node-queue': return { service: 'node', selected: ['dynamic', 'queued'] };
     case '--node-policy': return { service: 'node', selected: ['shared', 'fixed', 'dynamic'] };
     case '--policy': return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'] };
+    case '--limited-headroom':
+      return { service: 'adaptive', selected: ['dynamic', 'queue4', 'peer8'], limited: true, rounds: 20 };
+    case '--limited-queue':
+      return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
     case '--limited-smoke': return { limited: true, rounds: 1 };

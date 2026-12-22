@@ -45,3 +45,37 @@ for (const mode of modes) {
     '18 rejected', '19 deadline', '20 21',
   ], mode);
 }
+
+// One tenant fills the eight slots. Each tenant can then wait up to its
+// own bound. EOF must drain both queues without extending the deadline.
+for (const [policy, first, second] of [
+  ['queue4', 4, 4], ['queue8', 8, 8], ['queue16', 16, 16], ['peer8', 0, 8],
+]) {
+  const worker = spawn(path('../../target/release/warm'), ['adaptive', '--' + policy],
+    { timeout: 10000 });
+  const exit = once(worker, 'close');
+  const output = createInterface({ input: worker.stdout })[Symbol.asyncIterator]();
+  assert.equal((await output.next()).value, 'ready');
+  worker.stdin.write('policy\nclock\n');
+  assert.equal((await output.next()).value, policy);
+  const clock = (await output.next()).value;
+  assert.match(clock, /^clock \d+$/);
+  const due = Number(clock.slice(6)) + 100;
+  const count = 8 + first + second + 2;
+  worker.stdin.end(Array.from({ length: count }, (_, id) =>
+    [id, Number(id > 8 + first), 'stall', due].join(' ') + '\n').join(''));
+  const seen = new Set();
+  for await (const line of output) {
+    assert.match(line, /^\d+ (deadline|rejected) \d+$/);
+    const [id, result, wait] = line.split(' ');
+    const index = Number(id);
+    assert.ok(index < count && !seen.has(index));
+    seen.add(index);
+    if (index === 8 + first || index === count - 1) {
+      assert.equal(result, 'rejected');
+      assert.equal(wait, '0');
+    } else assert.equal(result, 'deadline');
+  }
+  assert.equal(seen.size, count);
+  assert.deepEqual(await exit, [0, null]);
+}

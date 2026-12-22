@@ -1,6 +1,6 @@
 //! Reviewed open-loop fixture. Only the local driver writes to stdin.
 use std::{
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -34,11 +34,12 @@ async fn work(id: usize, tenant: usize, kind: &str) -> Result<usize, ()> {
     Ok(result)
 }
 
-fn report(id: usize, result: Result<usize, Failure<()>>) {
+fn report(id: usize, result: Result<usize, Failure<()>>, wait_us: Option<u128>) {
+    let suffix = wait_us.map_or_else(String::new, |us| format!(" {us}"));
     match result {
-        Ok(value) => println!("{id} {value}"),
-        Err(Failure::Deadline) => println!("{id} deadline"),
-        Err(Failure::Upstream(())) => println!("{id} cancelled"),
+        Ok(value) => println!("{id} {value}{suffix}"),
+        Err(Failure::Deadline) => println!("{id} deadline{suffix}"),
+        Err(Failure::Upstream(())) => println!("{id} cancelled{suffix}"),
     }
 }
 
@@ -47,11 +48,22 @@ async fn main() {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
     let flag = std::env::args().nth(2);
+    let queue = match flag.as_deref() {
+        Some("--queue4") => 4,
+        Some("--queue8" | "--peer8") => 8,
+        Some("--queue16") => 16,
+        _ => 0,
+    };
+    let immediate = if queue == 0 { "" } else { " 0" };
     let policy = match flag.as_deref() {
         None | Some("--guard" | "--fixed") => TenantPolicy::Fixed,
-        Some("--dynamic") if mode == "adaptive" => TenantPolicy::Dynamic {
-            slow_after: Duration::from_millis(20),
-        },
+        Some("--dynamic" | "--queue4" | "--queue8" | "--queue16" | "--peer8")
+            if mode == "adaptive" =>
+        {
+            TenantPolicy::Dynamic {
+                slow_after: Duration::from_millis(20),
+            }
+        }
         _ => panic!("unsupported policy"),
     };
     let guard = flag.is_some() && policy == TenantPolicy::Fixed;
@@ -59,10 +71,14 @@ async fn main() {
         base: CAP / 2,
         max: CAP,
         weight: 1,
-        queue: 0,
+        queue,
         routes: vec![CAP],
     };
     let mut first = cfg.clone();
+    if flag.as_deref() == Some("--peer8") {
+        first.queue = 0;
+    }
+    let first_queue = first.queue;
     if guard {
         first.max = CAP / 2;
     }
@@ -90,6 +106,10 @@ async fn main() {
         let Some(line) = line else { break };
         if line == "policy" && mode == "adaptive" {
             let active = match policy {
+                TenantPolicy::Dynamic { .. } if queue == 4 => "queue4",
+                TenantPolicy::Dynamic { .. } if queue == 8 && first_queue == 0 => "peer8",
+                TenantPolicy::Dynamic { .. } if queue == 8 => "queue8",
+                TenantPolicy::Dynamic { .. } if queue == 16 => "queue16",
                 TenantPolicy::Dynamic { .. } => "dynamic",
                 TenantPolicy::Fixed if guard => "fixed",
                 TenantPolicy::Fixed => "shared",
@@ -119,18 +139,37 @@ async fn main() {
         let due: u64 = fields.next().unwrap().parse().unwrap();
         assert!(id < 1_000_000 && tenant < 2 && fields.next().is_none());
         if now >= due {
-            println!("{id} deadline");
+            println!("{id} deadline{immediate}");
             continue;
         }
-        let at = Instant::now() + Duration::from_millis((due - now).min(100));
-        let op = move || async move { work(id, tenant, &kind).await };
+        let submitted = Instant::now();
+        let at = submitted + Duration::from_millis((due - now).min(100));
+        let started = (queue > 0).then(|| Arc::new(OnceLock::new()));
+        let marker = started.clone();
+        let op = move || async move {
+            if let Some(marker) = marker {
+                marker.set(submitted.elapsed()).unwrap();
+            }
+            work(id, tenant, &kind).await
+        };
         if mode == "adaptive" {
             match pool.try_start(tenant, 0, at, op) {
                 Ok(job) => {
-                    jobs.spawn(async move { report(id, job.await) });
+                    jobs.spawn(async move {
+                        let result = job.await;
+                        // A deadline may fire before dispatch or during work.
+                        let wait = started.map(|marker| {
+                            marker
+                                .get()
+                                .copied()
+                                .unwrap_or_else(|| submitted.elapsed())
+                                .as_micros()
+                        });
+                        report(id, result, wait);
+                    });
                 }
-                Err(AdmissionError::QueueFull) => println!("{id} rejected"),
-                Err(AdmissionError::Expired) => println!("{id} deadline"),
+                Err(AdmissionError::QueueFull) => println!("{id} rejected{immediate}"),
+                Err(AdmissionError::Expired) => println!("{id} deadline{immediate}"),
                 Err(error) => panic!("{error}"),
             }
         } else if let Ok(permit) = slots.clone().try_acquire_owned() {
@@ -151,7 +190,7 @@ async fn main() {
                 };
                 drop(local);
                 drop(permit);
-                report(id, result);
+                report(id, result, None);
             });
         } else {
             println!("{id} rejected");
@@ -161,6 +200,7 @@ async fn main() {
         result.unwrap();
     }
     assert_eq!(pool.snapshot().active, 0);
+    assert_eq!(pool.snapshot().queued, [0, 0]);
     assert_eq!(slots.available_permits(), CAP);
     assert_eq!(first_slots.available_permits(), CAP / 2);
 }
