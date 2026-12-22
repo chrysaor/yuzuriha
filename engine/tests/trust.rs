@@ -8,7 +8,7 @@ use std::{
 };
 use yuzuriha::{AdaptivePool, Tenant};
 use yuzuriha_engine::{
-    Error, JSON_LIMIT, Lookup, PROMISE_LIMIT, Trust, execute, execute_until,
+    Error, JSON_LIMIT, Lookup, PROMISE_LIMIT, PreparedActor, Trust, execute, execute_until,
     execute_with_heap_guard, execute_with_lookup,
 };
 
@@ -44,6 +44,7 @@ fn untrusted_stays_disabled_across_reviewed_turns() {
         )
     };
 
+    let prepared = PreparedActor::prepare(Trust::Reviewed, SOURCE).unwrap();
     let check_denial = || {
         let before = calls.load(Ordering::SeqCst);
         let denied = Err(Error::UnsupportedTrust);
@@ -58,6 +59,18 @@ fn untrusted_stays_disabled_across_reviewed_turns() {
         );
         assert_eq!(
             execute_with_heap_guard(Trust::Untrusted, SOURCE, INPUT, Some(grant()), deadline()),
+            denied
+        );
+        assert!(matches!(
+            PreparedActor::prepare(Trust::Untrusted, SOURCE),
+            Err(Error::UnsupportedTrust)
+        ));
+        assert_eq!(
+            prepared.execute_until(Trust::Untrusted, INPUT, Some(grant()), deadline()),
+            denied
+        );
+        assert_eq!(
+            prepared.execute_with_heap_guard(Trust::Untrusted, INPUT, Some(grant()), deadline()),
             denied
         );
         // Trust is checked before deadlines, input decoding or compilation.
@@ -77,12 +90,24 @@ fn untrusted_stays_disabled_across_reviewed_turns() {
     assert_eq!(pool.snapshot(), empty);
     check_denial();
 
+    // Test-only probe from rusty_v8 158.1.0 src/V8.rs::test_sandbox_use.
+    // Recheck the ABI in src/binding.cc on each binding upgrade.
+    unsafe extern "C" {
+        fn v8__V8__IsSandboxEnabled() -> bool;
+    }
+    // SAFETY: The pinned binding exports this no-argument C function returning
+    // a bool constant derived from V8_ENABLE_SANDBOX. It touches no VM state.
+    let sandbox = unsafe { v8__V8__IsSandboxEnabled() };
     println!(
-        "runtime_v8={} os={} arch={} json_bytes={} promise_initializations={}",
+        "runtime_v8={} os={} arch={} native_v8_sandbox={sandbox} os_sandbox=none untrusted=denied json_bytes={} promise_initializations={}",
         deno_core::v8::V8::get_version(),
         std::env::consts::OS,
         std::env::consts::ARCH,
         JSON_LIMIT,
         PROMISE_LIMIT
+    );
+    assert!(
+        !sandbox,
+        "native build changed, review the isolation evidence"
     );
 }

@@ -97,8 +97,22 @@ The broker binds ephemeral loopback listeners. The command records the commit,
 worktree warning if applicable, UTC time, host kernel, architecture, Rust
 toolchain and locked V8 binding features in the build log. The
 [trust test](../engine/tests/trust.rs) prints the linked V8 version and
-the JSON and promise budgets. Cargo features alone cannot verify native
-compiler flags or the effective sandbox state.
+the JSON and promise budgets. It also calls the pinned binding's native
+test probe for the `V8_ENABLE_SANDBOX` build flag. On macOS arm64 the
+linked V8 15.8.62.23-rusty reported `native_v8_sandbox=false`. The
+reviewed fixture therefore runs with the V8 sandbox disabled. No OS
+sandbox is installed by the fixture. The check records one native flag,
+without attesting to other compiler flags, hardware protection or the
+provenance of a downloaded binary.
+
+The [preflight](../verification/isolation.sh) compares both locked graphs
+against rusty_v8 158.1.0 with `simdutf,use_custom_libcxx`. A change
+requires reviewing the [test probe](../engine/tests/trust.rs) against
+the new binding's C ABI before running it. A changed native sandbox
+result fails the check. Never treat a positive result as authorization.
+The maintainer must review upstream security patches, update both
+lockfiles together and repeat the isolation and advisory checks before
+resuming affected fixtures. Keep untrusted execution disabled throughout.
 
 The suite covers core tenant admission, rejected tool calls, deadline and
 promise exhaustion, peer progress during a blocked lookup, worker replacement
@@ -108,8 +122,7 @@ valid lookup grant must produce zero callbacks on denial. The default trust
 mode must stay closed. No switch enables untrusted work.
 
 **Decision — disabled.** No independent reviewer has approved a configuration.
-No OS sandbox is installed by this suite. Native sandbox status, tenant CPU quotas,
-process memory and external buffer limits remain unverified. The opt-in
+Tenant CPU quotas, process memory and external buffer limits remain unverified. The opt-in
 [heap guard](../engine/README.md#disposable-worker-heap-guard) checks V8
 pressure in a disposable child and cannot guarantee a hard ceiling. The
 [supervisor fixture](../engine/README.md#worker-recovery) checks process

@@ -57,7 +57,10 @@ There is no application module loader or general tool registry. The runner disab
 the built-in print and panic ops. Other deno_core internals remain visible.
 Neither new isolates nor JSON boundaries establish hostile tenant isolation.
 The [upstream V8 sandbox option](https://github.com/denoland/rusty_v8#readme)
-requires a special build and is not enabled by this configuration.
+requires a special build and is disabled in the reviewed configuration.
+Run `make isolation-check` to verify the pinned binding features and
+record the native sandbox flag. The unstable probe exists only in the
+trust integration test. Review its ABI before updating rusty_v8.
 [Qualification](../docs/security.md) remains open. Do not expose this runner
 to uploads, production services or tenant endpoints.
 
