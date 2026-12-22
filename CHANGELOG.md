@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 — 2026-12-22
+
+Initial release of the Tokio admission library. Requires Rust 1.85 or
+later and Tokio 1.47 or later in the 1.x series. TypeScript and V8 are
+separate experiments.
 
 - Add fixed pool and lane limits with immediate rejection.
 - Share idle capacity between tenants using bounded queues, base priorities,

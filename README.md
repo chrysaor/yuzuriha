@@ -19,7 +19,19 @@ One tenant is busy overnight. Another comes online in the morning.
 Yuzuriha lets the first borrow idle slots and gives the second priority
 as calls finish. Running calls keep their slots.
 
-**0.1.0 in development** · Rust 1.85+ · Tokio `sync` and `time` · No background tasks
+**0.1.0** · Rust 1.85+ · Tokio `sync` and `time` · No background tasks
+
+## Install
+
+```toml
+[dependencies]
+yuzuriha = "0.1.0"
+tokio = { version = "1.47", features = ["macros", "rt", "time"] }
+```
+
+The examples use Tokio's runtime and macros. Yuzuriha itself enables only
+`sync` and `time`. The optional TypeScript and V8 experiments stay outside
+the published crate.
 
 ## See capacity change hands
 
@@ -66,14 +78,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 ## Share a pool across tenants
-
-With a sibling checkout named `yuzuriha`, add these dependencies.
-
-```toml
-[dependencies]
-yuzuriha = { path = "../yuzuriha" }
-tokio = { version = "1.47", features = ["macros", "rt", "time"] }
-```
 
 ```rust
 use tokio::time::{Duration, Instant};

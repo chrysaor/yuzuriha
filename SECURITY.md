@@ -3,8 +3,9 @@
 ## Reporting
 
 Keep suspected vulnerabilities out of public issues, discussions and pull
-requests. The private reporting channel is pending setup. Until it is ready,
-request a private contact from the maintainer without disclosing any details.
+requests. [Report a vulnerability privately](https://github.com/chrysaor/yuzuriha/security/advisories/new)
+through GitHub. If the form is unavailable, ask the maintainer for a
+private contact without disclosing details.
 Do not include credentials, personal data or production traffic in a report.
 
 For private reports, include the affected revision, Rust and Tokio versions,
@@ -14,9 +15,9 @@ loss of availability even if it requires unusual timing.
 
 ## Support and response
 
-The project is pre-release. The maintainer triages reports against main.
-Before the first publication, review this policy and verify the private
-channel. For each report, the maintainer assesses severity, identifies
+The maintainer (`@chrysaor`) triages reports against main and the latest
+0.1.x patch release. Update to the latest patch for security fixes.
+For each report, the maintainer assesses severity, identifies
 affected versions, coordinates a private fix and regression test, and agrees
 on disclosure timing with the reporter. Publish a security advisory and
 migration guidance with the fix for a released version. Coordinate with
