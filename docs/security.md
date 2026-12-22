@@ -90,6 +90,36 @@ admission tests alone cannot establish these properties.
 
 The [two-tenant broker fixture](../bench/broker/README.md) checks host authorization, response bounds and redirect denial with synthetic credentials.
 
+### Qualification decision for reviewed fixtures
+
+**Untrusted execution remains disabled on every host.** No independent
+reviewer has approved a host or artifact. The only enabled mode requires a
+host-selected reviewed fixture. The [trust regression](../engine/tests/trust.rs)
+exercises the default denial before and after a reviewed call, including
+the custom allocator and lookup entry points. There is no runtime override.
+
+On macOS the Linux container roles exit 78 before running a script.
+On Linux the [worker preflight](../engine/tests/supervisor/policy.rs)
+checks [process status](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html)
+and [cgroup v2 controls](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+before creating the isolate. The test policy requires UID and GID 65534,
+empty effective and bounding capability sets, no new privileges, seccomp
+filter mode, one CPU, 32 tasks, 96 MiB of memory, no swap and CPU limits
+of one and three seconds. Missing, unreadable or mismatched evidence
+rejects startup. The suite removes individual fields and simulates
+duplicate or malformed entries. A container with a 24-task limit must
+exit 78 with no readiness signal. Its 32-task counterpart must return 42.
+A seccomp mode check cannot identify which filter was loaded.
+
+Keep the [qualification evidence](https://github.com/chrysaor/yuzuriha/issues/23)
+with the exact commit, CI job and host. Run `make isolation-check` and,
+on Linux, `make engine-cgroup-check`. The latter logs the stripped worker
+SHA-256, local image ID, Docker server version and policy file hashes.
+The image is temporary. A rebuild requires fresh evidence. Record the
+reviewer's identity, date, scope, decision and remaining risks separately.
+A missing decision always leaves the mode disabled. Requalification
+and rollback requirements apply to every build and policy change.
+
 ### Reproduce the disabled-mode checks
 
 Run `make isolation-check` in a clean, disposable checkout without secrets.

@@ -334,17 +334,25 @@ mod restart;
 #[path = "supervisor/launch.rs"]
 mod launch;
 
+#[path = "supervisor/policy.rs"]
+mod policy;
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Some(role) if role.starts_with("guard-") => return buffers::child(role, false),
         #[cfg(target_os = "linux")]
         Some(role) if role.starts_with("cgroup-guard-") => {
-            resident::check_cgroup();
+            policy::require();
             return buffers::child(role.strip_prefix("cgroup-").unwrap(), true);
         }
         #[cfg(target_os = "linux")]
-        Some(role @ ("cgroup-128" | "cgroup-1")) => return resident::cgroup(role),
+        Some(role @ ("cgroup-128" | "cgroup-1")) => {
+            policy::require();
+            return resident::cgroup(role);
+        }
+        // A container request must never fall through to the default suite.
+        Some(role) if role.starts_with("cgroup-") => std::process::exit(78),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Some(role @ ("rss-small" | "rss-large")) => return resident::child(role),
         #[cfg(unix)]
@@ -421,6 +429,7 @@ fn main() {
 
     #[cfg(unix)]
     restart::check();
+    policy::check();
     launch::check(&pool, &rt);
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     address_space::check(&pool, &rt);

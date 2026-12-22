@@ -151,23 +151,7 @@ pub(super) fn check(pool: &AdaptivePool, rt: &tokio::runtime::Runtime) {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn check_cgroup() {
-    let mut cpu = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: cpu is writable throughout the call.
-    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut cpu) }, 0);
-    assert_eq!((cpu.rlim_cur, cpu.rlim_max), (1, 3));
-    for (file, expected) in [("memory.max", "100663296"), ("memory.swap.max", "0")] {
-        let value = std::fs::read_to_string(format!("/sys/fs/cgroup/{file}")).unwrap();
-        assert_eq!(value.trim(), expected);
-    }
-}
-
-#[cfg(target_os = "linux")]
 pub(super) fn cgroup(role: &str) {
-    check_cgroup();
     let input = if role == "cgroup-128" { "128" } else { "1" };
     let source = r#"export default async function run(ctx) {
         const base = await ctx.tools.lookup("demo");

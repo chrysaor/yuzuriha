@@ -30,4 +30,8 @@ for path in $(awk '{for (i=1;i<=NF;i++) if ($i ~ /^\//) print $i}' "$work/libs")
 done
 tar -chf "$work/root.tar" -C "$work" "$@"
 image=$(docker import - <"$work/root.tar")
+(cd "$work" && sha256sum worker)
+printf 'image_id=%s\n' "$image"
+docker version --format 'docker_server={{.Server.Version}}'
+sha256sum verification/cgroup.sh verification/engine-cgroup.sh engine/tests/supervisor/policy.rs
 sh verification/cgroup.sh engine "$image"

@@ -22,6 +22,7 @@ probe() {
     size=$1
     expected_state=$2
     expected_output=$3
+    pids=${4:-32}
     if [ "$entry" = /worker ]; then
         set -- --ulimit cpu=1:3 --ulimit core=0:0 --entrypoint "$entry" "$image" "cgroup-$size"
     else
@@ -37,7 +38,7 @@ probe() {
     ' "$size"
     fi
     id=$(docker create --pull=never --network none --read-only --cap-drop ALL \
-        --security-opt no-new-privileges --user 65534:65534 --pids-limit 32 \
+        --security-opt no-new-privileges --user 65534:65534 --pids-limit "$pids" \
         --memory 96m --memory-swap 96m --cpus 1 "$@")
     docker start "$id" >/dev/null
     for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -48,7 +49,7 @@ probe() {
         esac
     done
     output=$(docker logs "$id")
-    printf 'case=%s state=%s output=%s\n' "$size" "$state" "$output"
+    printf 'case=%s pids=%s state=%s output=%s\n' "$size" "$pids" "$state" "$output"
     test "$state" = "$expected_state"
     test "$output" = "$expected_output"
     cleanup
@@ -59,6 +60,8 @@ probe 1 'exited false 0' 'ready
 42'
 
 if [ "$entry" = /worker ]; then
+    # A stricter but different policy must fail before the first lookup.
+    probe guard-healthy 'exited false 78' '' 24
     probe guard-buffers 'exited false 30' 'ready'
     probe guard-promises 'exited false 31' 'ready'
     probe guard-output 'exited false 32' 'ready'
