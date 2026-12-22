@@ -1,7 +1,9 @@
 //! A strictly nested pair of reviewed turns. Never poll A or drop its
 //! isolate while B is entered on the same thread.
+mod mailbox;
 use super::*;
 use deno_core::futures::future::{Either, select};
+use mailbox::{Mailbox, Reject, TurnError};
 use tokio::sync::oneshot;
 use yuzuriha::{AdaptivePool, Failure, Tenant};
 
@@ -9,6 +11,7 @@ use yuzuriha::{AdaptivePool, Failure, Tenant};
 enum Ending {
     Resume,
     Cancel,
+    Shutdown,
     ExhaustOuter,
     ExhaustPeer,
 }
@@ -68,6 +71,7 @@ fn peer_finishes_while_lookup_is_held() {
                 for ending in [
                     Ending::Resume,
                     Ending::Cancel,
+                    Ending::Shutdown,
                     Ending::ExhaustOuter,
                     Ending::ExhaustPeer,
                     Ending::Resume,
@@ -104,6 +108,7 @@ async fn pair(
     [guard_a, guard_b]: [watchdog::Guard; 2],
     ending: Ending,
 ) {
+    let mailbox = Mailbox::new(actors.clone(), 2 * JSON_LIMIT, 2);
     let owner = thread::current().id();
     let (entered, ready) = oneshot::channel();
     let (release, wait) = oneshot::channel();
@@ -119,20 +124,22 @@ async fn pair(
             wait.await.map_err(|_| ())
         },
     );
-    let job = actors
-        .try_start(0, 0, deadline.into(), || {
+    let input = if matches!(ending, Ending::ExhaustOuter) {
+        "true"
+    } else {
+        "false"
+    };
+    let job = mailbox
+        .submit(0, input, deadline, |data| async move {
             run(
                 a.0.clone().into(),
-                if matches!(ending, Ending::ExhaustOuter) {
-                    "true"
-                } else {
-                    "false"
-                },
+                &data,
                 Some(lookup_a),
                 deadline,
                 guard_a,
                 None,
             )
+            .await
         })
         .unwrap();
     let held = match select(ready, Box::pin(job)).await {
@@ -141,10 +148,10 @@ async fn pair(
     };
     assert_eq!(tools.snapshot().by_tenant, [1, 0]);
     assert_eq!(
-        actors
-            .try_start(0, 0, deadline.into(), || async { Ok::<_, ()>(()) })
+        mailbox
+            .submit(0, "0", deadline, |_| async { Ok(String::new()) })
             .err(),
-        Some(yuzuriha::AdmissionError::QueueFull)
+        Some(Reject::Admission(yuzuriha::AdmissionError::QueueFull))
     );
     let lookup_b = Lookup::new(
         tools.clone(),
@@ -157,38 +164,50 @@ async fn pair(
             Ok(42)
         },
     );
-    let peer = actors
-        .try_start(1, 0, deadline.into(), || {
+    let input = if matches!(ending, Ending::ExhaustPeer) {
+        "5000"
+    } else {
+        "2300"
+    };
+    let peer = mailbox
+        .submit(1, input, deadline, |data| async move {
             run(
                 b.0.clone().into(),
-                if matches!(ending, Ending::ExhaustPeer) {
-                    "5000"
-                } else {
-                    "2300"
-                },
+                &data,
                 Some(lookup_b),
                 deadline,
                 guard_b,
                 None,
             )
+            .await
         })
         .unwrap();
     if matches!(ending, Ending::ExhaustPeer) {
-        assert_eq!(peer.await, Err(Failure::Upstream(Error::PromiseLimit)));
+        assert_eq!(
+            peer.await.err(),
+            Some(TurnError::Failed(Failure::Upstream(Error::PromiseLimit)))
+        );
     } else {
-        assert_eq!(peer.await.unwrap(), "42");
+        assert_eq!(peer.await.unwrap().text(), "42");
     }
     assert_eq!(tools.snapshot().by_tenant, [1, 0]);
     assert_eq!(actors.snapshot().by_tenant, [1, 0]);
-    if matches!(ending, Ending::Cancel) {
+    if matches!(ending, Ending::Shutdown) {
+        mailbox.shutdown();
+        assert_eq!(held.await.err(), Some(TurnError::Shutdown));
+        assert!(release.send(41).is_err());
+    } else if matches!(ending, Ending::Cancel) {
         drop(held);
         assert!(release.send(41).is_err());
     } else {
         release.send(41).unwrap();
         if matches!(ending, Ending::ExhaustOuter) {
-            assert_eq!(held.await, Err(Failure::Upstream(Error::PromiseLimit)));
+            assert_eq!(
+                held.await.err(),
+                Some(TurnError::Failed(Failure::Upstream(Error::PromiseLimit)))
+            );
         } else {
-            assert_eq!(held.await.unwrap(), "41");
+            assert_eq!(held.await.unwrap().text(), "41");
         }
     }
 }

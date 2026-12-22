@@ -49,9 +49,30 @@ The pinned V8 binding requires entered isolates to be dropped in reverse
 creation order. A stays suspended until B is disposed, even if A becomes
 ready earlier. Never poll the two futures interchangeably or use an
 unordered task set for this design. No throughput improvement is inferred.
-The public runner still joins a fresh thread per turn. A general worker
-still needs bounded queues, shutdown and restart handling, completion
-identity checks, process limits and independent review.
+The public runner still joins a fresh thread per turn.
+
+### Input and reply ownership
+
+The [test mailbox](../engine/src/overlap/mailbox.rs) reserves UTF-8 input
+bytes and a full 64 KiB reply slot before copying input or starting work.
+The two-actor fixture allows 128 KiB of input and two reply slots in total.
+Queued and active calls count against both limits. A failed admission
+returns both reservations. Completing a turn frees the actor slot and input
+bytes. A successful reply owns its slot until the consumer drops it.
+A slow consumer can therefore cause immediate rejection even with idle
+actors. The bound covers retained JSON payloads, excluding closures,
+temporary serialization buffers, V8 heaps and process memory.
+
+The [mailbox tests](../engine/src/overlap/mailbox/tests.rs) also use a
+one-entry waiting queue to exercise cancellation before polling, while
+waiting and after promotion. Shutdown rejects new work, signals pending
+futures and discards a reply if shutdown starts in its final poll. The
+driver must still poll or drop every admitted future in safe isolate order.
+Shutdown cannot preempt blocking native code or retract delivered replies.
+
+Production reuse still requires a scheduler with bounded shutdown latency,
+generation-checked completions across restart, OS resource enforcement
+and independent review.
 
 ## What to measure
 

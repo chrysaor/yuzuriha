@@ -1,0 +1,126 @@
+//! Admission for the reviewed overlap experiment. The driver owns polling
+//! order and must dispose nested V8 futures before resuming their parents.
+use crate::{Error, JSON_LIMIT};
+use deno_core::futures::future::{Either, select};
+use std::{sync::Arc, time::Instant};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use yuzuriha::{AdaptivePool, AdmissionError, Failure};
+
+pub(super) struct Mailbox {
+    actors: AdaptivePool,
+    inputs: Arc<Semaphore>,
+    replies: Arc<Semaphore>,
+    stop: watch::Sender<bool>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Reject {
+    Closed,
+    Input,
+    Full,
+    Admission(AdmissionError),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TurnError {
+    Shutdown,
+    Failed(Failure<Error>),
+}
+
+pub(super) struct Reply {
+    text: Box<str>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Reply {
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+impl Mailbox {
+    pub(super) fn new(actors: AdaptivePool, input_bytes: usize, replies: usize) -> Self {
+        Self {
+            actors,
+            inputs: Arc::new(Semaphore::new(input_bytes)),
+            replies: Arc::new(Semaphore::new(replies)),
+            stop: watch::channel(false).0,
+        }
+    }
+
+    pub(super) fn shutdown(&self) {
+        self.stop.send_replace(true);
+    }
+
+    pub(super) fn submit<F, Fut>(
+        &self,
+        actor: usize,
+        input: &str,
+        deadline: Instant,
+        work: F,
+    ) -> Result<impl Future<Output = Result<Reply, TurnError>> + use<F, Fut>, Reject>
+    where
+        F: FnOnce(Box<str>) -> Fut,
+        Fut: Future<Output = Result<String, Error>>,
+    {
+        let mut stop = self.stop.subscribe();
+        if *stop.borrow_and_update() {
+            return Err(Reject::Closed);
+        }
+        if deadline <= Instant::now() {
+            return Err(Reject::Admission(AdmissionError::Expired));
+        }
+        if input.len() > JSON_LIMIT {
+            return Err(Reject::Input);
+        }
+        let input_bytes = self
+            .inputs
+            .clone()
+            .try_acquire_many_owned(input.len() as u32)
+            .map_err(|_| Reject::Full)?;
+        // Reserve one complete JSON_LIMIT-sized output before copying any
+        // input. A stalled consumer can hold capacity but cannot grow it.
+        let permit = self
+            .replies
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Reject::Full)?;
+        let data = Box::<str>::from(input);
+        let job = self
+            .actors
+            .try_start(actor, 0, deadline.into(), move || async move {
+                let _input_bytes = input_bytes;
+                let result = work(data).await?;
+                if result.len() > JSON_LIMIT {
+                    return Err(Error::InvalidResult);
+                }
+                Ok(Reply {
+                    text: result.into_boxed_str(),
+                    _permit: permit,
+                })
+            })
+            .map_err(Reject::Admission)?;
+        Ok(async move {
+            if stop.has_changed().unwrap_or(true) {
+                return Err(TurnError::Shutdown);
+            }
+            let result = {
+                let stopped = stop.changed();
+                deno_core::futures::pin_mut!(stopped, job);
+                match select(stopped, job).await {
+                    Either::Left(_) => return Err(TurnError::Shutdown),
+                    Either::Right((result, _)) => result,
+                }
+            };
+            // The operation may initiate shutdown in its final poll.
+            // Commit only if the sender is still live and unchanged.
+            if stop.has_changed().unwrap_or(true) {
+                return Err(TurnError::Shutdown);
+            }
+            result.map_err(TurnError::Failed)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;
