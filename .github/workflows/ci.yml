@@ -23,6 +23,7 @@ jobs:
       - run: rustup toolchain install
       - run: make verify
       - run: cargo test --locked --manifest-path bench/Cargo.toml --bin yuzuriha-loopback local_accounting
+      - run: cargo test --locked --manifest-path bench/Cargo.toml --bin tenant_api local_api_round_trip -- --ignored
       - run: rustup toolchain install 1.85.0 --profile minimal
       - run: make consumer
       - run: make downstream-check

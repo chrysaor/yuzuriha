@@ -868,6 +868,7 @@ name = "yuzuriha-loopback"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "libc",
  "reqwest",
  "stats_alloc",
  "tokio",

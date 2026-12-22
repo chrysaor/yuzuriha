@@ -112,3 +112,72 @@ See [reviewed worker measurements](workers/README.md) for the separate TypeScrip
 
 See the [scheduler comparison and decision](results/113f573/README.md)
 for matched queue scans, cancellation, allocations and handoff.
+
+## Mixed-latency tenant API
+
+Run `make tenant-api` on Linux or macOS. The [driver](src/bin/tenant_api.rs)
+binds an ephemeral IPv4 loopback port. It cannot target an external URL.
+To keep CSV output separate from the build log, redirect stdout to a file.
+
+```sh
+make tenant-api > mixed.csv
+API_RATE=4000 API_CPU_US=1000 API_ROUNDS=3 make tenant-api > busy.csv
+API_MIX=70,20,10 API_B_MIX=100,0,0 make tenant-api > fast-peer.csv
+API_A_SLOTS=96 API_ROUNDS=3 make tenant-api > split-96-32.csv
+```
+
+Treat each authenticated customer as one tenant. Assign the ID on the
+host before admission. Give separate dependencies their own upstream
+limits. A latency class is a property of a call, never a new tenant.
+The experiment uses one API and compares three policies at equal total
+concurrency. All have zero waiting positions and a 500 ms deadline from
+scheduled arrival through the body read and final CPU slice.
+
+| Mode | Admission rule |
+| --- | --- |
+| Shared | One adaptive pool. Both tenants can borrow all idle slots. With zero queue, base priority cannot reserve capacity for a future arrival. |
+| Dynamic | Same pool. A grant aged at least 100 ms limits new admissions for that tenant to its base until all old grants leave. Active calls continue. |
+| Isolated | Two independent adaptive pools, one per tenant with a fixed share of slots. Idle capacity stays with its owner. |
+
+The pools isolate admission only. Both customers still share four Tokio
+workers, one HTTP/1 client and the local Axum server. A fresh client per
+trial reuses connections with proxies, redirects and retries disabled.
+A successful call must return 256 bytes matching its tenant and request ID.
+This tests the Rust core without TLS, V8, Internet traffic or vendor quotas.
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| API_RATE | 3000 | Scheduled calls/s across both customers, 1–20000 |
+| API_SLOTS | 128 | Total, 2–1024 |
+| API_A_SLOTS | half, rounded down | Base for A or its isolated pool size. The remainder goes to B. Each needs at least one slot. |
+| API_A_PERCENT | 80 | Share of calls for A, 1–99. B gets the remainder. |
+| API_MIX | 70,20,10 | Percentages of 10, 50 and 200 ms server waits, totaling 100 |
+| API_B_MIX | same as A | Optional separate distribution for B |
+| API_CPU_US | 250 | Added thread CPU microseconds per successful call, 0–5000 |
+| API_SECONDS | 5 | Measured seconds after one second of warmup, 1–60 |
+| API_ROUNDS | 1 | Repetitions, 1–20. Three rounds rotate each mode through every position. |
+
+The trace uses a separate deterministic permutation per 100 calls for
+each tenant. Partial blocks can differ from the requested distribution.
+CPU work runs synchronously in two slices, half before sending and the
+remainder after checking the response. The bench-only libc dependency
+reads the current thread CPU clock. Loop granularity, HTTP and scheduling
+add overhead. The clock excludes time waiting on the API. At the default
+mix the configured mean wait is 37 ms. At 3,000 calls/s the mean demand
+is about 112 slots including 250 µs of added CPU, before overhead or bursts.
+A needs about 89 of those slots at an 80% share, exceeding a 64-slot partition.
+
+Each row describes one tenant (0 is A, 1 is B). Sum the two
+`success_rps` values for actual successful completions per second during
+the measured window. This includes warmup calls finishing in the window
+and excludes late finishes. The other outcome counts follow scheduled
+arrivals through drain. Divide `admitted` by seconds for admission rate.
+Divide `success` by the sum of the three class counts for success fraction.
+`expired` counts deadlines before admission, `timeout` after admission,
+and `errors` counts transport or response failures. `p99_us` covers
+successful scheduled arrivals through completion. `lag_p99_us` measures
+generator delay before admission. Every trial checks accounting and
+requires the original empty pool snapshots after drain.
+
+See the [local capacity study and per-tenant CSV](results/tenant-api/README.md)
+for balanced and skewed traffic, CPU sensitivity and a 96/32 split.

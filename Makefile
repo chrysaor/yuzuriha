@@ -16,6 +16,7 @@ test:
 	cargo test --locked --doc
 	cargo test --locked --manifest-path bench/Cargo.toml --bin yuzuriha-loopback -- --skip local_accounting
 	cargo test --locked --manifest-path bench/Cargo.toml --bin handoff
+	cargo test --locked --manifest-path bench/Cargo.toml --bin tenant_api
 
 doc:
 	RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
@@ -118,3 +119,7 @@ $(LOAD_TARGETS):
 .PHONY: engine-cgroup-check
 engine-cgroup-check:
 	sh verification/engine-cgroup.sh
+
+.PHONY: tenant-api
+tenant-api:
+	@cargo run --release --locked --manifest-path bench/Cargo.toml --bin tenant_api
