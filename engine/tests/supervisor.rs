@@ -295,10 +295,21 @@ fn lost_ack(pool: &AdaptivePool, rt: &tokio::runtime::Runtime) {
     println!("lost_ack_fixture=writes:1 retries:0 next:42 pool:restored");
 }
 
+#[cfg(unix)]
+#[path = "supervisor/restart.rs"]
+mod restart;
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Some(role @ ("rss-small" | "rss-large")) => return resident::child(role),
+        #[cfg(unix)]
+        Some("--restart") => return restart::check(),
+        #[cfg(unix)]
+        Some(
+            role @ ("parent-first" | "parent-restart" | "parent-peer" | "parent-before"
+            | "parent-next" | "parent-race"),
+        ) => restart::parent(role),
         Some("heap") => return heap_pressure(false),
         Some("prepared-heap") => return heap_pressure(true),
         Some(role @ ("blocked" | "cpu" | "lost-ack")) => return interrupted_lookup(role),
@@ -362,6 +373,8 @@ fn main() {
         return resident::check(&pool, &rt);
     }
 
+    #[cfg(unix)]
+    restart::check();
     lost_ack(&pool, &rt);
 
     // These children exit successfully. None may complete tenant zero's turn.

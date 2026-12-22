@@ -202,6 +202,23 @@ start and a reply cannot arrive before launch. The next queued job runs
 in a fresh child and returns 42. This guard lives in the parent turn
 object. It cannot deduplicate a new request or survive a parent restart.
 
+On Unix, the [parent restart test](tests/supervisor/restart.rs) runs
+separate supervisor processes with a shared private directory. Run it
+alone with `cargo test --locked --manifest-path engine/Cargo.toml --test supervisor -- --restart`
+from the repository root. The driver observes synthetic writes on a pipe.
+Before dispatch, each supervisor exclusively creates a marker for a
+host-assigned tenant and request ID. This identity stays stable across
+worker generations. A missing store blocks dispatch. Two supervisors
+competing for one identity can emit only one write. A different tenant
+can independently use the same request ID.
+
+A process can exit after reserving the ID but before writing, or after
+writing but before acknowledging it. Both leave the same marker. The
+next supervisor must defer the request for reconciliation, even if the
+first process never wrote. This experiment covers local process exits
+only. It provides no power-loss durability, distributed coordination,
+marker retention policy or guarantee of exactly-once effects.
+
 Process supervision is test-only. Library calls still run in-process.
 Forced exit skips Rust cleanup and cannot undo external effects. This
 fixture has no descendants. It establishes no memory bound, sandbox
