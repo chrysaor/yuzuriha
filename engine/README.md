@@ -182,9 +182,9 @@ OS memory limit. It leaves ordinary engine calls unchanged.
 
 On 64-bit Linux the [launcher](tests/supervisor/limits.sh) sets both
 [RLIMIT_AS](https://man7.org/linux/man-pages/man2/getrlimit.2.html)
-limits to 4 GiB before executing either memory test worker. It refuses
+limits to 64 GiB before executing either memory test worker. It refuses
 to launch if either inherited limit is lower. The [child](tests/supervisor/address_space.rs)
-checks both limits and requires a 4 GiB reservation to fail before V8
+checks both limits and requires a 64 GiB reservation to fail before V8
 initialization. It also runs under the busy-loop CPU limits and the
 disposable heap guard. A host lookup reads VmSize from /proc/self/status
 and tightens both limits to that value plus 64 MiB. It checks them before
@@ -198,7 +198,9 @@ fails the check.
 The supervisor reaps the child and checks the pool before a fresh
 1 MiB case under the same policy returns 42.
 
-The 4 GiB ceiling is a fixture setting. Existing virtual reservations
+The 64 GiB ceiling is a fixture setting. A 4 GiB limit failed during
+Oilpan initialization. V8 can temporarily reserve extra address space
+for cage alignment (see `src/heap/cppgc-internal/caged-heap.cc` in V8). Existing virtual reservations
 can still become resident. Descendants and aggregate tenant memory need
 separate controls. The limit does not count
 live ArrayBuffer bytes. Never apply it to a shared application process.

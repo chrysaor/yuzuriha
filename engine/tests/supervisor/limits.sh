@@ -5,7 +5,7 @@ ulimit -S -t 1
 ulimit -H -t 3
 if [ "$1" = address-space ]; then
     # Linux reports virtual memory in KiB. Refuse a weaker policy.
-    cap=4194304
+    cap=67108864
     soft=$(ulimit -S -v)
     hard=$(ulimit -H -v)
     [ "$soft" = unlimited ] || [ "$soft" -ge "$cap" ] || exit 26

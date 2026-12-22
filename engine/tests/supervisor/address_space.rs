@@ -6,7 +6,7 @@ use yuzuriha_engine::{Error, Lookup, Trust, execute_with_heap_guard};
 
 const LIMITED: [u8; 6] = [0, 10, 1, 1, 1, 99];
 
-const STARTUP: libc::rlim_t = 4 * 1024 * 1024 * 1024;
+const STARTUP: libc::rlim_t = 64 * 1024 * 1024 * 1024;
 
 fn limits() -> libc::rlimit {
     let mut actual = libc::rlimit {
@@ -27,6 +27,7 @@ fn restrict_growth() {
         .split_whitespace();
     let kib = fields.next().unwrap().parse::<libc::rlim_t>().unwrap();
     assert_eq!(fields.next(), Some("kB"));
+    eprintln!("address_space_checkpoint_kib={kib}");
     let cap = kib
         .checked_add(64 * 1024)
         .unwrap()
@@ -123,6 +124,6 @@ pub(super) fn check(pool: &AdaptivePool, rt: &tokio::runtime::Runtime) {
         assert_eq!(pool.snapshot(), empty);
     }
     println!(
-        "address_space_fixture=startup_4GiB growth_64MiB rejected_256MiB recovered_1MiB pool=restored"
+        "address_space_fixture=startup_64GiB growth_64MiB rejected_256MiB recovered_1MiB pool=restored"
     );
 }
