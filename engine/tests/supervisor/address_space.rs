@@ -2,7 +2,9 @@
 use super::{Turn, emit};
 use std::time::{Duration, Instant};
 use yuzuriha::{AdaptivePool, Tenant};
-use yuzuriha_engine::{Lookup, Trust, execute_with_heap_guard};
+use yuzuriha_engine::{Error, Lookup, Trust, execute_with_heap_guard};
+
+const LIMITED: [u8; 6] = [0, 10, 1, 1, 1, 99];
 
 fn restrict_growth() {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -48,8 +50,14 @@ pub(super) fn child(role: &str) {
     };
     let pool = AdaptivePool::new(1, vec![1], vec![tenant]).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    let grant = Lookup::new(pool, 0, 0, deadline.into(), "demo", |_| async {
+    let grant = Lookup::new(pool, 0, 0, deadline.into(), "demo", move |_| async move {
         restrict_growth();
+        if large {
+            // Prove denial independently of which V8 guard fires first.
+            let mut probe = Vec::<u8>::new();
+            assert!(probe.try_reserve_exact(256 * 1024 * 1024).is_err());
+            emit(LIMITED);
+        }
         Ok(41)
     });
     let source = r#"export default async function run(ctx) {
@@ -69,13 +77,15 @@ pub(super) fn child(role: &str) {
         if large { "256" } else { "1" },
         Some(grant),
         deadline,
-    )
-    .unwrap();
+    );
     if large {
-        assert_eq!(value, "-1", "expected a controlled allocation rejection");
-        std::process::exit(24);
+        match value {
+            Ok(tag) if tag == "-1" => std::process::exit(24),
+            Err(Error::HeapLimit) => std::process::exit(25),
+            _ => panic!("expected a controlled allocation rejection"),
+        }
     }
-    assert_eq!(value, "42");
+    assert_eq!(value.unwrap(), "42");
     emit([0, 11, 1, 1, 1, 42]);
 }
 
@@ -87,6 +97,11 @@ pub(super) fn check(pool: &AdaptivePool, rt: &tokio::runtime::Runtime) {
         let job = pool
             .try_start(0, 0, deadline.into(), || async {
                 let (frame, success) = turn.run(role, None);
+                if role == "as-large" {
+                    assert_eq!(frame, Some(LIMITED));
+                    assert!(!success);
+                    assert_eq!(turn.accept(LIMITED, true), None);
+                }
                 Ok::<_, ()>(frame.and_then(|f| turn.accept(f, success)))
             })
             .unwrap();

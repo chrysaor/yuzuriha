@@ -185,9 +185,13 @@ same process CPU limits as the busy-loop test and the disposable heap
 guard. A host lookup reads VmSize from /proc/self/status and sets both
 [RLIMIT_AS](https://man7.org/linux/man-pages/man2/getrlimit.2.html)
 limits to that value plus 64 MiB. The host verifies both limits before
-returning to the reviewed actor. The actor then requests a 256 MiB
-Uint8Array. The test requires a caught RangeError and a specific exit
-status. A crash, timeout or successful allocation fails the check.
+returning to the reviewed actor. In the large case a fallible native
+reservation of 256 MiB must fail before the host sends a checkpoint
+frame. The actor then requests a 256 MiB Uint8Array. Either a caught
+RangeError or the V8 heap guard can terminate this case. Distinct exit
+codes identify the two outcomes. The supervisor requires the checkpoint
+and rejects its buffered value. A crash, timeout or successful result
+fails the check.
 The supervisor reaps the child and checks the pool before a fresh
 1 MiB case under the same policy returns 42.
 

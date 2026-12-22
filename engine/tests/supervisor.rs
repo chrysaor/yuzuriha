@@ -234,11 +234,11 @@ impl Turn {
             );
         }
         if role == "as-large" {
-            assert_eq!(
-                status.code(),
-                Some(24),
-                "expected allocation rejection before wall cutoff"
-            );
+            match status.code() {
+                Some(24) => println!("address_space_rejection=RangeError"),
+                Some(25) => println!("address_space_rejection=HeapLimit"),
+                _ => panic!("expected allocation rejection before wall cutoff"),
+            }
         }
         if role == "lost-ack" {
             assert_eq!(status.code(), Some(19));
