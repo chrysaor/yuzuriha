@@ -92,7 +92,8 @@ cgroup-check:
 	sh verification/cgroup.sh
 
 LOAD_TARGETS := load-smoke load-sample load-protection load-policy \
-                load-node-policy load-node-queue load-node-burst load-node-pressure
+                load-node-policy load-node-queue load-node-burst load-node-pressure \
+                load-node-recovery load-node-reserved
 .PHONY: $(LOAD_TARGETS)
 $(LOAD_TARGETS):
 	@node bench/workers/load/check.mjs

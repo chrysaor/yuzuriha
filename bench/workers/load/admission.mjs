@@ -4,7 +4,13 @@ export class Admission {
   #first = new Set();
   #active = 0;
 
-  constructor(policy) {
+  #recover;
+  #reserve;
+  #window = null;
+
+  constructor(policy, { recover = false, reserve = false } = {}) {
+    this.#reserve = reserve;
+    this.#recover = recover;
     if (!['shared', 'fixed', 'dynamic'].includes(policy)) throw Error('unknown policy');
     this.#policy = policy;
   }
@@ -19,24 +25,30 @@ export class Admission {
   // Only new waiters for the dynamically capped tenant have a shorter
   // cutoff under pressure. Never extend a request's original deadline.
   waitUntil(tenant, start, until) {
-    return tenant === 0 && this.#slow(start) ? Math.min(until, start + 5) : until;
+    return tenant === 0 && !this.#window && this.#slow(start) ? Math.min(until, start + 5) : until;
   }
 
   acquire(tenant, now) {
     if (this.#active >= 8) return null;
     if (tenant === 0 && this.#first.size >= 4) {
-      if (this.#policy === 'fixed' || this.#slow(now)) return null;
+      if (this.#policy === 'fixed' || (this.#reserve && this.#window) || this.#slow(now)) return null;
     }
     // Unique even when multiple grants share a timestamp.
     const grant = { start: now };
     if (tenant === 0) this.#first.add(grant);
     this.#active++;
     let released = false;
-    return () => {
+    const window = this.#window;
+    return outcome => {
       if (released) throw Error('double release');
       released = true;
       if (tenant === 0) this.#first.delete(grant);
       this.#active--;
+      if (this.#recover && tenant === 0) {
+        // Only a success admitted after the latest timeout ends recovery.
+        if (outcome === 'deadline') this.#window = {};
+        else if (outcome === 'delivered' && window === this.#window) this.#window = null;
+      }
     };
   }
 }

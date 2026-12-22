@@ -108,3 +108,39 @@ waiting.drain(limited, 65, observe);
 assert.deepEqual(decisions, [[1, true], [0, false]]);
 assert.equal(limited.active, 0);
 assert.equal(waiting.length, 0);
+
+// A timeout opens a recovery window only for the affected tenant.
+// Late completions from before the timeout cannot close the window.
+const recovering = new Admission('dynamic', { recover: true });
+const stalled = Array.from({ length: 4 }, () => recovering.acquire(0, 0));
+assert.equal(recovering.waitUntil(0, 20, 120), 25);
+recovering.acquire(1, 21)('deadline');
+assert.equal(recovering.waitUntil(0, 22, 122), 27);
+stalled.pop()('deadline');
+assert.equal(recovering.waitUntil(0, 23, 123), 123);
+stalled.pop()('delivered');
+assert.equal(recovering.waitUntil(0, 24, 124), 124);
+recovering.acquire(0, 25)('cancelled');
+assert.equal(recovering.waitUntil(0, 26, 126), 126);
+const probe = recovering.acquire(0, 27);
+stalled.pop()('deadline');
+probe('delivered');
+assert.equal(recovering.waitUntil(0, 28, 128), 128);
+recovering.acquire(0, 29)('delivered');
+assert.equal(recovering.waitUntil(0, 30, 130), 35);
+stalled.pop()();
+assert.equal(recovering.active, 0);
+
+// Replacing an expired grant must not allow a fresh burst to consume
+// the peer's slots before a successful probe.
+const protectedSlots = new Admission('dynamic', { recover: true, reserve: true });
+protectedSlots.acquire(0, 0)('deadline');
+const probes = Array.from({ length: 4 }, () => protectedSlots.acquire(0, 1));
+assert.equal(protectedSlots.acquire(0, 2), null);
+const other = Array.from({ length: 4 }, () => protectedSlots.acquire(1, 3));
+other.forEach(release => release('delivered'));
+assert.equal(protectedSlots.acquire(0, 4), null);
+probes.pop()('delivered');
+probes.push(protectedSlots.acquire(0, 5), protectedSlots.acquire(0, 5));
+probes.forEach(release => release());
+assert.equal(protectedSlots.active, 0);

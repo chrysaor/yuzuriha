@@ -73,7 +73,7 @@ for (const { name, group } of groups) {
     });
     const delivered = byTenant.map(rounds => rounds.map(r => r.delivered));
     console.log(phase, 'delivered per round by tenant', JSON.stringify(delivered));
-    if (service === 'node' && (phase === 'skew' || phase === 'stall')) {
+    if (service === 'node' && (['skew', 'stall', 'recovery'].includes(phase))) {
       const tenant = Number(phase === 'stall');
       const offered = jobs.filter(j => j.phase === phase && j.tenant === tenant).length * group.length;
       const successes = delivered[tenant].reduce((a, b) => a + b, 0);

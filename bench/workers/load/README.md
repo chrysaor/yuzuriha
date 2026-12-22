@@ -320,3 +320,61 @@ peer's round p99 ranged from 13.80 to 27.22 ms with pressure and from
 delivered all 750 in both runs. Measure recovery separately before
 choosing a default. These local results cannot establish a production
 success rate or a speedup over another runtime.
+
+## Node recovery experiment
+
+Compare pressure and recovery in two batches of three randomized paired
+rounds on the same trace. Require timely delivery for all 750 recovering
+tenant requests, 1,350 busy skew requests and 750 healthy peer requests
+during stalls per batch. Track median round p99 for timely responses and
+report any latency regression, plus all terminal outcomes.
+
+After an active lookup times out, allow new waiters of the affected
+dynamic tenant to wait until their original deadline. Resume the pressure
+cutoff after a successful call admitted after the most recent timeout.
+Cancellation and peer results do not change this state. Existing waiters
+keep their cutoffs. The worker never reads the trace phase to decide.
+
+A second comparison pairs pressure with reserved recovery using the
+same targets and two more batches. Keep the four-slot cap for tenant
+zero throughout recovery even when every active grant is younger than
+20 ms. Check whether healthy peer stall p99 stays below 20 ms in every
+round. Do not preempt existing grants.
+
+```sh
+for profile in node-recovery node-reserved; do
+  make "load-$profile" > "$profile.jsonl"
+  node bench/workers/load/report.mjs "--$profile" < "$profile.jsonl"
+  for suffix in '' -repeat; do
+    gzip -dc "bench/workers/load/$profile$suffix.jsonl.gz" |
+      node bench/workers/load/report.mjs "--$profile"
+  done
+done
+```
+
+The [recovery run](node-recovery.jsonl.gz), [repeat](node-recovery-repeat.jsonl.gz),
+[reserved run](node-reserved.jsonl.gz) and [repeat](node-reserved-repeat.jsonl.gz)
+used Node 24.21.0 on macOS arm64 (Apple M3 Max, 14 cores, 36 GiB) with
+the changes on top of `8907774`. No CPU or memory quotas were enforced.
+Each row covers 7,500 requests. Recovery counts timely responses out of
+750 for tenant zero. Peer p99 gives the range across rounds during stalls.
+Overall p99 is the median round p99 of timely responses. Both are in ms.
+
+| Batch | Policy | Recovery | Peer p99 | Overall p99 | Delivered | Deadline | Cancelled | Rejected |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | pressure | 693 | 12.13–12.65 | 44.68 | 6321 | 140 | 31 | 1008 |
+| A1 | recovery | 750 | 75.57–77.87 | 72.86 | 6376 | 519 | 175 | 430 |
+| A2 | pressure | 701 | 11.91–12.67 | 44.95 | 6328 | 135 | 34 | 1003 |
+| A2 | recovery | 750 | 74.99–77.41 | 73.45 | 6377 | 519 | 175 | 429 |
+| B1 | pressure | 719 | 11.99–24.63 | 44.39 | 6347 | 134 | 20 | 999 |
+| B1 | reserved | 750 | 11.70–12.00 | 58.29 | 6378 | 519 | 176 | 427 |
+| B2 | pressure | 730 | 12.09–12.28 | 45.27 | 6360 | 140 | 31 | 969 |
+| B2 | reserved | 750 | 11.81–12.23 | 58.56 | 6373 | 519 | 175 | 433 |
+
+Every row met the skew and healthy peer delivery targets. Reserving
+capacity met the peer latency target in all six rounds. Recovery p99 for
+tenant zero reached 88.62–90.29 ms, close to the 100 ms deadline.
+Waiting longer also shifted many rejections to deadline misses and
+cancellations. The Node fixture keeps both options explicit. These
+short trials do not establish that the deadline will hold under sustained
+load or justify changing Rust defaults.

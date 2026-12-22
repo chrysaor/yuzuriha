@@ -10,16 +10,21 @@ if (isMainThread) {
   const queued = flag?.startsWith('--') === true && usesQueue(flag.slice(2));
   assert.ok(queued || [undefined, '--guard', '--fixed', '--dynamic'].includes(flag));
   const policy = queued || flag === '--dynamic' ? 'dynamic' : flag ? 'fixed' : 'shared';
+  const reserve = flag === '--reserved';
+  const recover = reserve || flag === '--recovery';
   const worker = new Worker(new URL(import.meta.url), {
     stdin: true, stdout: true,
-    workerData: { policy, queued, pressure: flag === '--pressure', waitLimit: flag === '--burst' ? 20 : 100 },
+    workerData: {
+      policy, queued, recover, reserve, pressure: flag === '--pressure' || recover,
+      waitLimit: flag === '--burst' ? 20 : 100,
+    },
   });
   process.stdin.pipe(worker.stdin);
   worker.stdout.pipe(process.stdout);
   worker.once('exit', code => { process.exitCode = code; });
 } else {
   const { default: actor } = await import('../../../typescript/examples/lookup.ts');
-  const slots = new Admission(workerData.policy);
+  const slots = new Admission(workerData.policy, workerData);
   async function run(id, tenant, kind, until, release) {
     const remaining = until - performance.now();
     if (remaining <= 0) {
@@ -31,6 +36,7 @@ if (isMainThread) {
     const cancel = kind === 'cancel' && remaining > 5;
     const timer = setTimeout(() => controller.abort(), cancel ? 5 : remaining);
     const key = String(tenant * 1000000 + id);
+    let outcome;
     try {
       const value = await actor({
         input: { id: key },
@@ -41,13 +47,15 @@ if (isMainThread) {
         } },
       });
       if (kind === 'slow') await sleep(30, undefined, { signal });
-      return performance.now() >= until ? 'deadline' : value;
+      outcome = performance.now() >= until ? 'deadline' : 'delivered';
+      return outcome === 'deadline' ? outcome : value;
     } catch (error) {
       if (error.name !== 'AbortError') throw error;
-      return cancel && performance.now() < until ? 'cancelled' : 'deadline';
+      outcome = cancel && performance.now() < until ? 'cancelled' : 'deadline';
+      return outcome;
     } finally {
       clearTimeout(timer);
-      release();
+      release(outcome);
     }
   }
 
