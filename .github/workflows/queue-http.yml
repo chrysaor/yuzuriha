@@ -4,7 +4,7 @@ on:
     inputs:
       scenario:
         type: choice
-        options: [sweep, outage]
+        options: [sweep, outage, governor]
         default: sweep
         required: true
 

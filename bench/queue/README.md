@@ -125,3 +125,42 @@ errors. The slash-separated completion bins count only timely verified
 200s by completion time, including carry-in across phases. The first
 recovery seconds can include work submitted during the outage. The same
 process peak RSS is repeated for all four rows of each run.
+
+## Slow-peer borrowing and memory feedback
+
+Run `sh bench/queue/sweep.sh governor` on Linux with the outage setup
+or choose `governor` in the workflow. Three trials per mode use the
+same arrival trace and hard ceiling of 8,192 concurrent operations.
+Require 10,000 healthy completions in every measured second. Compare
+the peer's timely successes, worst second, rejections, expirations and
+recovery against both controls. Check peak RSS and report any misses.
+
+- `isolated` repeats the fixed Wait queues above.
+- `short` uses AdaptivePool with fixed 6,144/2,048 caps, up to 256
+  healthy waiters and no peer backlog. Excess peer arrivals fail fast.
+  This controls for the new admission path and shorter queues.
+- `dynamic` uses the same short queues and shares 512 slots above
+  bases of 5,632 and 2,048. The peer cannot exceed 2,560, leaving
+  5,632 available to the healthy tenant. No request is preempted.
+  A peer grant aged 700 ms blocks new borrowing in AdaptivePool.
+  Every 250 ms the host also checks completed peer calls. Any elapsed
+  time of at least 700 ms closes the loan window. A sample with a
+  timely verified 200 under 700 ms and no slow completions restores
+  up to 128 slots. An immediate 503 alone cannot reopen the window.
+- `pressure` changes the RSS high watermark from 384 to 256 MiB to
+  exercise memory feedback. Both dynamic modes sample Linux VmRSS
+  at admission every 250 ms. At or above the watermark or on missing
+  data, withhold the extra 512 slots. At least 32 MiB below it,
+  restore up to 128 per sample. Preserve the healthy floor during
+  drain. Existing grants and queued jobs run to completion or deadline.
+
+This single-producer host counts outstanding tasks conservatively,
+including completions until reaped. The lower admission target is
+7,680 after drain. RSS includes the entire fixture. The thresholds
+exercise a soft control and cannot enforce a memory ceiling or free
+allocated memory. Neither the core defaults nor its API change.
+
+The outage CSV format is unchanged. Each AdaptivePool process also
+writes a stderr line with `policy,mode,peak_sampled_peer_loans,loan_cuts,loan_steps,final_loan_allowance,high_rss_samples,minimum_extra,final_extra,missing_samples`.
+The fixed short control skips feedback. A restored allowance indicates
+permission to borrow, independent of demand or memory constraints.

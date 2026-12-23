@@ -4,11 +4,15 @@ set -eu
 test "$(ulimit -n)" -ge 16384
 rss=$(mktemp)
 trap 'rm -f "$rss"' EXIT
-if [ "${1:-sweep}" = outage ]; then
+if [ "${1:-sweep}" = outage ] || [ "${1:-sweep}" = governor ]; then
     test "$(ulimit -n)" -ge 32768
     echo 'run,mode,tenant,phase,delivered_s,min_second,ok,rejected,expired,http503,errors,dispatched,lag99_us,dispatch99_us,reply99_us,seconds,rss_kib'
     run=0
-    for mode in shared isolated isolated shared shared isolated; do
+    modes="shared isolated isolated shared shared isolated"
+    if [ "$1" = governor ]; then
+        modes="isolated short dynamic pressure short pressure isolated dynamic pressure dynamic short isolated"
+    fi
+    for mode in $modes; do
         run=$((run+1))
         rows=$(/usr/bin/time -f '%M' -o "$rss" bench/target/release/queue_http outage "$mode")
         printf '%s\n' "$rows" | awk -v run="$run" -v rss="$(cat "$rss")" '{ print run "," $0 "," rss } END { if (NR != 4) exit 1 }'

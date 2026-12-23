@@ -1,5 +1,8 @@
-//! Same aggregate limits, two queue layouts and a scheduled peer fault.
+//! Equal execution ceilings and a scheduled peer fault.
+#[path = "governor.rs"]
+mod governor;
 use super::{LIMIT, WARM, fixture, inbox, p99};
+use governor::Governor;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -8,6 +11,7 @@ use tokio::{
     task::JoinSet,
     time::{Duration, Instant, sleep_until},
 };
+use yuzuriha::{AdmissionError, Failure};
 
 const RATE: usize = 15_000;
 const FAULT: usize = 10;
@@ -95,9 +99,10 @@ fn record(rows: &mut Rows, row: ResultRow) {
 }
 
 pub(super) async fn run(mode: &str) {
+    let mut policy = matches!(mode, "short" | "dynamic" | "pressure").then(|| Governor::new(mode));
     let split = match mode {
         "shared" => false,
-        "isolated" => true,
+        "isolated" | "short" | "dynamic" | "pressure" => true,
         _ => panic!("expected shared or isolated"),
     };
     let (addr, server, client) = fixture(TOTAL).await;
@@ -138,13 +143,14 @@ pub(super) async fn run(mode: &str) {
     let caps = if split { &SLOTS[..] } else { &[TOTAL][..] };
     let mut senders = Vec::new();
     let mut workers = Vec::new();
-    for &cap in caps {
+    for &cap in caps.iter().filter(|_| policy.is_none()) {
         let (tx, tasks) = inbox::start(cap, cap, operation.clone());
         senders.push(tx);
         workers.push(tasks);
     }
     let mut rows: Rows = Default::default();
     let mut callers: [JoinSet<ResultRow>; 2] = Default::default();
+    let mut tick = start;
     for id in 0..count {
         let at = start + due(id);
         if Instant::now() < at {
@@ -152,12 +158,52 @@ pub(super) async fn run(mode: &str) {
         }
         let (tenant, _) = trace(id);
         let pool = if split { tenant } else { 0 };
-        let active = &mut callers[pool];
-        while let Some(done) = active.try_join_next() {
-            record(&mut rows, done.unwrap());
+        while let Some(done) = callers[pool].try_join_next() {
+            let row = done.unwrap();
+            if let Some(g) = policy.as_mut().filter(|_| pool == 1) {
+                g.feedback(
+                    row.end - due(row.id),
+                    row.result.is_ok() && trace(row.id).1 != 0,
+                );
+            }
+            record(&mut rows, row);
         }
         let stats = &mut rows[tenant][phase(id / RATE)];
         stats.lag.push(at.elapsed().as_micros() as u64);
+        if let Some(g) = policy.as_mut() {
+            if Instant::now() >= tick {
+                g.sample(governor::rss());
+                tick = Instant::now() + Duration::from_millis(250);
+            }
+            if !g.accepts(tenant, callers.each_ref().map(JoinSet::len)) {
+                stats.rejected += 1;
+                continue;
+            }
+            let op = operation.clone();
+            match g
+                .pool
+                .try_start(tenant, 0, at + LIMIT, move || op(id as u32))
+            {
+                Ok(job) => {
+                    callers[pool].spawn(async move {
+                        let result = job.await.map_err(|err| match err {
+                            Failure::Deadline => inbox::Error::Deadline,
+                            Failure::Upstream(()) => inbox::Error::Upstream,
+                        });
+                        ResultRow {
+                            id,
+                            end: start.elapsed(),
+                            result,
+                        }
+                    });
+                }
+                Err(AdmissionError::QueueFull) => stats.rejected += 1,
+                Err(AdmissionError::Expired) => stats.expired += 1,
+                Err(err) => panic!("admission error {err:?}"),
+            }
+            continue;
+        }
+        let active = &mut callers[pool];
         if active.len() >= 2 * caps[pool] {
             stats.rejected += 1;
             continue;
@@ -184,6 +230,9 @@ pub(super) async fn run(mode: &str) {
         }
     }
     server.abort();
+    if let Some(g) = policy {
+        g.finish(mode);
+    }
     for (id, wait) in waits.iter().enumerate() {
         let us = wait.load(Ordering::Relaxed);
         if us != u64::MAX {
