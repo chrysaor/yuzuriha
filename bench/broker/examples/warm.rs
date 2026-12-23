@@ -7,8 +7,14 @@ mod inbox;
 mod isolate;
 #[path = "../../src/bin/queue_http/outage.rs"]
 mod outage;
+#[path = "warm/soak.rs"]
+mod soak;
 use http::{LIMIT, WARM, fixture, p99};
 use isolate::{Instance, Watch};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering::Relaxed},
+};
 use std::{thread, time::Instant};
 use tokio::sync::{mpsc, oneshot};
 
@@ -38,13 +44,18 @@ async fn worker(
     limit: usize,
     heap_limit: usize,
     mut rx: mpsc::Receiver<Job>,
-    ready: oneshot::Sender<()>,
+    ready: oneshot::Sender<Arc<soak::Probe>>,
 ) -> Counts {
     let mut counts = Counts::default();
     let timer = Watch::new();
     let mut instance = Some(Instance::new(source).await);
     counts.generations += 1;
-    ready.send(()).unwrap();
+    let probe = Arc::new(soak::Probe::default());
+    probe
+        .initial
+        .store(instance.as_mut().unwrap().heap(), Relaxed);
+    probe.generation.store(1, Relaxed);
+    ready.send(probe.clone()).unwrap();
     while let Some(job) = rx.recv().await {
         assert_eq!(job.tenant, tenant);
         if job.result.is_closed() || Instant::now() >= job.deadline {
@@ -54,6 +65,10 @@ async fn worker(
         if instance.is_none() {
             instance = Some(Instance::new(source).await);
             counts.generations += 1;
+            probe
+                .initial
+                .store(instance.as_mut().unwrap().heap(), Relaxed);
+            probe.generation.store(counts.generations, Relaxed);
         }
         let js = instance.as_mut().unwrap();
         let value = js.turn(&timer, job.value, job.deadline).await;
@@ -61,6 +76,7 @@ async fn worker(
             let expected = (0..64).fold(job.value, |v, i| (v * 31 + i) % 1_000_003);
             assert_eq!(actual, expected);
             let heap = js.heap();
+            probe.heap.store(heap, Relaxed);
             counts.heap = counts.heap.max(heap);
             let high = heap >= heap_limit;
             counts.high += usize::from(high);
@@ -85,20 +101,24 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap();
     let limit = match mode.as_str() {
         "cold" => 1,
-        "warm" => TURNS,
-        _ => panic!("cold or warm"),
+        "warm" | "soak" => TURNS,
+        _ => panic!("cold, warm or soak"),
     };
+    let n = if mode == "soak" {
+        std::env::args().nth(2).unwrap().parse::<usize>().unwrap()
+    } else {
+        2
+    };
+    assert!(matches!(n, 2 | 4 | 8 | 16));
+    let mut probes = Vec::new();
     deno_core::JsRuntime::init_platform(None);
     let source =
         yuzuriha_typescript::prepare(include_str!("compute.ts"), Default::default()).unwrap();
-    let full = std::sync::Arc::new([
-        std::sync::atomic::AtomicUsize::new(0),
-        std::sync::atomic::AtomicUsize::new(0),
-    ]);
+    let full = Arc::new((0..n).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
     let queue_full = full.clone();
     let mut senders = Vec::new();
     let mut workers = Vec::new();
-    for tenant in 0..2 {
+    for tenant in 0..n {
         let source = source.clone();
         let (tx, rx) = mpsc::channel(CAP);
         let (ready, started) = oneshot::channel();
@@ -109,7 +129,7 @@ fn main() {
                 .unwrap()
                 .block_on(worker(tenant, &source, limit, HEAP, rx, ready))
         }));
-        started.blocking_recv().unwrap();
+        probes.push(started.blocking_recv().unwrap());
         senders.push(tx);
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -117,7 +137,7 @@ fn main() {
         .enable_all()
         .build()
         .unwrap();
-    runtime.block_on(outage::run("short", move |tenant, value, deadline| {
+    let verify = move |tenant: usize, value: u32, deadline: tokio::time::Instant| {
         let sender = senders[tenant].clone();
         let queue_full = queue_full.clone();
         async move {
@@ -137,7 +157,13 @@ fn main() {
             }
             done.await.map_err(|_| ())
         }
-    }));
+    };
+    if mode == "soak" {
+        let seconds = std::env::args().nth(3).unwrap().parse().unwrap();
+        runtime.block_on(soak::run(probes, seconds, verify));
+    } else {
+        runtime.block_on(outage::run("short", verify));
+    }
     for (tenant, task) in workers.into_iter().enumerate() {
         let n = task.join().unwrap();
         assert!(n.verified > 0);

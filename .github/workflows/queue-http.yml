@@ -4,7 +4,7 @@ on:
     inputs:
       scenario:
         type: choice
-        options: [sweep, outage, governor, compute, warm]
+        options: [sweep, outage, governor, compute, warm, soak]
         default: sweep
         required: true
 
@@ -14,16 +14,18 @@ permissions:
 jobs:
   measure:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.scenario == 'soak' && 90 || 20 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - if: inputs.scenario != 'compute' && inputs.scenario != 'warm'
+      - if: inputs.scenario != 'compute' && inputs.scenario != 'warm' && inputs.scenario != 'soak'
         run: cargo build --release --locked --manifest-path bench/Cargo.toml --bin queue_http
       - if: inputs.scenario == 'compute' || inputs.scenario == 'warm'
         run: cargo build --release --locked --manifest-path bench/broker/Cargo.toml --target-dir engine/target --example compute --example warm
+      - if: inputs.scenario == 'soak'
+        run: cargo build --release --locked --manifest-path bench/broker/Cargo.toml --target-dir engine/target --example warm
       - name: Measure sequential loopback cases
         env:
           SCENARIO: ${{ inputs.scenario }}
@@ -36,7 +38,16 @@ jobs:
           for limit in /sys/fs/cgroup/{cpu.max,memory.max}; do
             if test -r "$limit"; then echo "$limit $(cat "$limit")"; fi
           done
-          sh bench/queue/sweep.sh "$SCENARIO" | tee results.csv
+          if [[ "$SCENARIO" = soak ]]; then
+            for tenants in 2 4 8 16; do
+              duration=60
+              if [[ "$tenants" = 16 ]]; then duration=3600; fi
+              echo "Starting $tenants tenants for $duration seconds"
+              /usr/bin/time -f "peak,$tenants,%M" engine/target/release/examples/warm soak "$tenants" "$duration" 2>&1 | tee -a results.csv
+            done
+          else
+            sh bench/queue/sweep.sh "$SCENARIO" | tee results.csv
+          fi
           {
             echo '### Queue HTTP measurements'
             echo '~~~csv'

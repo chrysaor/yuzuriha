@@ -1,0 +1,340 @@
+//! Linux-only measurements. No per-request history or unbounded producers.
+use super::{LIMIT, WARM, fixture};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+use tokio::{
+    task::JoinSet,
+    time::{Instant, sleep_until},
+};
+use yuzuriha::{AdaptivePool, AdmissionError, Failure, Tenant};
+
+const RATE: usize = 15_000;
+const MAX_SECONDS: usize = 3600;
+const SLOTS: usize = 8192;
+
+#[derive(Default, Debug)]
+pub struct Probe {
+    pub generation: AtomicUsize,
+    pub heap: AtomicUsize,
+    pub initial: AtomicUsize,
+}
+
+fn profile(id: usize, tenants: usize) -> (usize, u64) {
+    let peer = id * 4 / 15;
+    if (id + 1) * 4 / 15 == peer {
+        return (0, 500);
+    }
+    let second = id / RATE;
+    let peers = tenants - 1;
+    // Use each peer's own sequence. A global modulo 5 would assign
+    // permanent faults to individual tenants in the 16-tenant case.
+    let ms = if second >= WARM && (second - WARM) % 60 < 10 {
+        match (peer / peers) % 5 {
+            0 => 0,
+            1 => 3000,
+            _ => 1200,
+        }
+    } else {
+        200
+    };
+    (1 + peer % peers, ms)
+}
+
+fn capacity(i: usize, n: usize) -> usize {
+    if i == 0 {
+        6144
+    } else {
+        2048 / (n - 1) + usize::from(i <= 2048 % (n - 1))
+    }
+}
+fn due(id: usize) -> Duration {
+    Duration::from_nanos(id as u64 * 1_000_000_000 / RATE as u64)
+}
+
+struct Completed {
+    id: usize,
+    end: Duration,
+    result: Result<bool, Failure<()>>,
+}
+
+#[derive(Default)]
+struct Stats {
+    offered: usize,
+    ok: usize,
+    rejected: usize,
+    expired: usize,
+    unavailable: usize,
+    failed: usize,
+    histogram: Vec<usize>,
+}
+impl Stats {
+    fn p99(&self) -> usize {
+        if self.ok == 0 {
+            return 0;
+        }
+        let mut sum = 0;
+        for (i, count) in self.histogram.iter().enumerate() {
+            sum += count;
+            if sum >= (self.ok * 99).div_ceil(100) {
+                return i + 1;
+            }
+        }
+        unreachable!()
+    }
+}
+
+fn record(row: Completed, stats: &mut [Stats], seconds: &mut [usize]) {
+    let (tenant, _) = profile(row.id, stats.len());
+    let latency = row.end - due(row.id);
+    if tenant == 0
+        && row.result == Ok(true)
+        && latency < LIMIT
+        && let Some(second) = (row.end.as_secs() as usize)
+            .checked_sub(WARM)
+            .and_then(|i| seconds.get_mut(i))
+    {
+        *second += 1;
+    }
+    if row.id < WARM * RATE {
+        return;
+    }
+    let s = &mut stats[tenant];
+    if latency >= LIMIT || matches!(row.result, Err(Failure::Deadline)) {
+        s.expired += 1;
+    } else {
+        match row.result {
+            Ok(true) => {
+                s.ok += 1;
+                s.histogram[latency.as_millis() as usize] += 1;
+            }
+            Ok(false) => s.unavailable += 1,
+            Err(_) => s.failed += 1,
+        }
+    }
+}
+
+fn sample(probes: &[Arc<Probe>], second: usize, lag: Duration) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+    };
+    let fds = std::fs::read_dir("/proc/self/fd").unwrap().count();
+    let sum = |get: fn(&Probe) -> &AtomicUsize| {
+        probes.iter().map(|p| get(p).load(Relaxed)).sum::<usize>()
+    };
+    println!(
+        "sample,{},{second},{},{},{},{},{},{},{},{}",
+        probes.len(),
+        field("VmRSS:"),
+        field("VmHWM:"),
+        field("Threads:"),
+        fds,
+        sum(|p| &p.generation),
+        sum(|p| &p.initial),
+        sum(|p| &p.heap),
+        lag.as_micros()
+    );
+}
+
+pub async fn run<F, Fut>(probes: Vec<Arc<Probe>>, seconds: usize, verify: F)
+where
+    F: Fn(usize, u32, Instant) -> Fut + Clone + Send + 'static,
+    Fut: Future<Output = Result<(), ()>> + Send + 'static,
+{
+    let n = probes.len();
+    assert!(matches!(n, 2 | 4 | 8 | 16) && matches!(seconds, 60 | MAX_SECONDS));
+    let cfg = (0..n)
+        .map(|i| {
+            let cap = capacity(i, n);
+            Tenant {
+                base: cap,
+                max: cap,
+                weight: 1,
+                queue: if i == 0 { 256 } else { 0 },
+                routes: vec![cap],
+            }
+        })
+        .collect();
+    let pool = AdaptivePool::new(SLOTS, vec![SLOTS], cfg).unwrap();
+    let (addr, server, client) = fixture(SLOTS).await;
+    let mut stats: Vec<_> = (0..n)
+        .map(|_| Stats {
+            histogram: vec![0; 2000],
+            ..Default::default()
+        })
+        .collect();
+    let mut bins = [0usize; MAX_SECONDS];
+    let bins = &mut bins[..seconds];
+    let mut jobs = JoinSet::new();
+    let mut lag = Duration::ZERO;
+    let start = Instant::now() + Duration::from_millis(100);
+    for id in 0..(WARM + seconds) * RATE {
+        let at = start + due(id);
+        if Instant::now() < at {
+            sleep_until(at).await;
+        }
+        while let Some(done) = jobs.try_join_next() {
+            record(done.unwrap(), &mut stats, bins);
+        }
+        if id >= RATE * WARM {
+            let offset = id - RATE * WARM;
+            if offset.is_multiple_of(RATE * 10) {
+                sample(&probes, offset / RATE, lag);
+                lag = Duration::ZERO;
+            }
+            lag = lag.max(at.elapsed());
+        }
+        let (tenant, ms) = profile(id, n);
+        let measured = id >= WARM * RATE;
+        let s = &mut stats[tenant];
+        s.offered += usize::from(measured);
+        if jobs.len() >= SLOTS + 256 {
+            s.rejected += usize::from(measured);
+            continue;
+        }
+        let deadline = at + LIMIT;
+        let client = client.clone();
+        let check = verify.clone();
+        match pool.try_start(tenant, 0, deadline, move || async move {
+            let response = client
+                .get(format!("http://{addr}/{id}/{ms}"))
+                .send()
+                .await
+                .map_err(|_| ())?;
+            let status = response.status().as_u16();
+            let body = response.bytes().await.map_err(|_| ())?;
+            if ms == 0 {
+                assert_eq!(status, 503);
+                assert!(body.is_empty());
+                return Ok(false);
+            }
+            assert_eq!(status, 200);
+            let mut expected = [0; 256];
+            expected[..4].copy_from_slice(&(id as u32).to_le_bytes());
+            assert_eq!(&body[..], expected);
+            check(
+                tenant,
+                u32::from_le_bytes(body[..4].try_into().unwrap()),
+                deadline,
+            )
+            .await?;
+            Ok(true)
+        }) {
+            Ok(call) => {
+                jobs.spawn(async move {
+                    let result = call.await;
+                    Completed {
+                        id,
+                        end: start.elapsed(),
+                        result,
+                    }
+                });
+            }
+            Err(AdmissionError::QueueFull) => s.rejected += usize::from(measured),
+            Err(AdmissionError::Expired) => s.expired += usize::from(measured),
+            Err(err) => panic!("admission {err:?}"),
+        }
+    }
+    sleep_until(start + Duration::from_secs((WARM + seconds) as u64)).await;
+    sample(&probes, seconds, lag);
+    while let Some(done) = jobs.join_next().await {
+        record(done.unwrap(), &mut stats, bins);
+    }
+    server.abort();
+    let snapshot = pool.snapshot();
+    assert_eq!(snapshot.active, 0);
+    assert_eq!(snapshot.queued, vec![0; n]);
+    assert_eq!(
+        stats.iter().map(|s| s.offered).sum::<usize>(),
+        RATE * seconds
+    );
+    for (i, s) in stats.iter().enumerate() {
+        assert_eq!(
+            s.offered,
+            s.ok + s.rejected + s.expired + s.unavailable + s.failed
+        );
+        println!(
+            "tenant,{n},{i},{},{},{},{},{},{},{}",
+            s.offered,
+            s.ok,
+            s.rejected,
+            s.expired,
+            s.unavailable,
+            s.failed,
+            s.p99()
+        );
+    }
+    for (minute, window) in bins.chunks(60).enumerate() {
+        println!(
+            "bins,{n},{minute},{}",
+            window
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("/")
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_peer_sees_all_faults() {
+        for n in [2, 4, 8, 16] {
+            assert_eq!((0..n).map(|i| capacity(i, n)).sum::<usize>(), SLOTS);
+            let mut offers = vec![[0; 4]; n];
+            for id in WARM * RATE..(WARM + 1) * RATE {
+                let (i, ms) = profile(id, n);
+                offers[i][match ms {
+                    500 => 0,
+                    0 => 1,
+                    3000 => 2,
+                    1200 => 3,
+                    _ => panic!(),
+                }] += 1;
+            }
+            assert_eq!(offers[0], [11000, 0, 0, 0]);
+            assert!(offers[1..].iter().all(|a| a[1..].iter().all(|&v| v > 0)));
+            assert_eq!(profile((WARM + 10) * RATE + 3, n).1, 200);
+        }
+    }
+    #[test]
+    fn completions_and_arrivals_have_distinct_boundaries() {
+        let mut stats = [
+            Stats {
+                histogram: vec![0; 2000],
+                ..Default::default()
+            },
+            Stats::default(),
+        ];
+        let mut bins = [0; 60];
+        for id in [WARM * RATE - 2, (WARM + 60) * RATE - 2] {
+            record(
+                Completed {
+                    id,
+                    end: due(id + 2),
+                    result: Ok(true),
+                },
+                &mut stats,
+                &mut bins,
+            );
+        }
+        assert_eq!(bins.iter().sum::<usize>(), 1);
+        assert_eq!(stats[0].ok, 1);
+        assert_eq!(stats[0].p99(), 1);
+    }
+}

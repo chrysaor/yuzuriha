@@ -223,3 +223,53 @@ tenant isolation, hard process memory limit or independent security
 review is implied. Keep the [fresh engine](../../engine/README.md) as
 the default. Production reuse remains subject to
 [issue #29](https://github.com/chrysaor/yuzuriha/issues/29).
+
+## One-hour multi-tenant soak
+
+Choose `soak` in the manual Queue HTTP measurements workflow. On Linux
+with procfs and GNU time, reproduce the longest case from the root.
+
+```sh
+ulimit -Sn 32768
+cargo build --release --locked --manifest-path bench/broker/Cargo.toml --target-dir engine/target --example warm
+/usr/bin/time -f 'peak,16,%M' engine/target/release/examples/warm soak 16 3600
+```
+
+Run 2, 4 and 8 tenants for 60 measured seconds each before 16 tenants
+for 3,600 uninterrupted measured seconds in a fresh process. Each case
+warms up for four seconds. Compare the first measured minute at each
+size. The short cases are diagnostics, with no repeatability claim.
+Hold the arrival rate at 15,000/s. Tenant zero gets 11,000/s with 500 ms
+service, 6,144 slots and 256 waiters. Split the other 4,000/s and 2,048
+slots evenly among peers with no waiting tickets. Give each tenant its
+own warm owner and a 128-entry channel. Use the original two-second
+deadline through HTTP and one verified V8 calculation per successful
+item. Keep at most 8,448 live caller tasks.
+
+Each minute, peers spend ten seconds on the outage mix (60% 1.2 s,
+20% 3 s, 20% immediate 503) and fifty seconds at 200 ms. Use peer-local
+ordinals for the mix. Check all 3,600 healthy completion bins against
+10,000/s. Reconcile all scheduled arrivals through drain. No retries.
+Telemetry uses fixed-size latency histograms and a bounded set of bins.
+
+- `bins` gives tenant count, zero-based minute and 60 healthy timely
+  completion counts. Include carry-in. Exclude completions after the window.
+- `tenant` gives tenant count, index, offers, successes, rejections,
+  expirations, 503s, other errors and the successful p99 upper edge in
+  milliseconds (zero for no successes). Outcomes include drain.
+- `sample` gives tenant count, elapsed scheduled seconds, RSS and peak RSS
+  in KiB, thread and file descriptor counts, total generations started,
+  sum of latest initial and latest post-turn used heaps in bytes, and
+  maximum dispatch-loop lag in microseconds since the previous sample.
+  The heap counters are asynchronous observations. The descriptor scan
+  includes its own directory. Sample every ten seconds through the hour.
+- `isolate` includes warmup and drain as above. `peak` reports tenant
+  count and peak process KiB from GNU time.
+
+Compare the medians at the same phase (seconds 50, 110 and so on)
+in minutes 11–20 and 51–60. Inspect the post-warmup RSS slope together
+with initial heap, post-turn heap, thread and descriptor trends. A rise
+warrants investigation. A stable sample cannot rule out small leaks,
+native allocation retention or later failures. RSS includes both ends
+of HTTP, V8, allocator caches and the load driver. The same reviewed-only
+limitations apply.
