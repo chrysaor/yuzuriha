@@ -58,6 +58,7 @@ fn measure(mode: &str) -> std::io::Result<()> {
     let mut batch = match mode {
         "demand" => Batch::new(false),
         "stock" => Batch::new(true),
+        "serial" => Batch::serial(turns),
         "background" => Batch::background(turns, None),
         "adaptive" => Batch::background(
             turns,
@@ -101,7 +102,9 @@ fn main() -> std::io::Result<()> {
     use vsock_probe::Probe;
     let (probe, module) = match std::env::args().nth(1).as_deref() {
         #[cfg(feature = "isolate-probe")]
-        Some(mode @ ("demand" | "stock" | "background" | "adaptive")) => return measure(mode),
+        Some(mode @ ("demand" | "stock" | "background" | "serial" | "adaptive")) => {
+            return measure(mode);
+        }
         Some("guest") => (Probe::Double, Module::PerTurn(include_str!("double.ts"))),
         Some("warm") => (Probe::Warm, Module::PerTurn(include_str!("warm.ts"))),
         Some("prepared") => {

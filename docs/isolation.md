@@ -503,3 +503,33 @@ the 320 MiB VM selected one (225,900–226,620 KiB). Both completed all
 changing observations within a batch. Neither experiment establishes a
 sustained rate or a 10 ms guarantee. Production defaults and the isolation
 gates in #23 and #29 remain unchanged.
+
+### One replacement at a time, 2026-12-24 KST
+
+Run `make firecracker-serial` using the same ARM64 setup and stopped
+profile. This isolates the *number of concurrent constructors* as the
+policy change. A uses fixed background replenishment. B checks the FIFO
+tail for readiness without waiting. If it is still starting, B defers
+replenishment until the next completed turn. Otherwise it starts at most
+one replacement. Only dispatch waits for an unfinished slot. A lost
+readiness signal retires the batch. Both arms prefill four single-use
+isolates and cap all starting, ready and active slots together at four.
+
+The [96 exchanges](../bench/results/firecracker/serial.csv) used six
+fresh release VMs in AB BA AB order. Every boot succeeded on the first
+attempt. Each VM ran 16 serial turns of the same prepared `warm.ts` on
+one vCPU with 512 MiB, using the host, container limits and toolchain
+above. Statistics pool the 45 post-first exchanges per arm (p95 at rank
+43). The last column includes the first exchange of each boot.
+
+| Arm | Median (ms) | Mean (ms) | p95 (ms) | Max (ms) | Below 10 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A · Background | 7.745 | 38.599 | 160.515 | 167.221 | 26/48 |
+| B · One replacement | 54.662 | 48.948 | 71.357 | 90.029 | 5/48 |
+
+B reduced observed p95 by 55.5%, but the median rose sevenfold. Once
+the initial stock runs low, a single constructor can leave the next
+request waiting for most of a runtime build. These timings include
+scheduling and transport. They cannot attribute a specific fraction to
+CPU contention. Keep this policy experimental. Neither arm consistently
+met 10 ms, and this serial workload cannot qualify sustained throughput.

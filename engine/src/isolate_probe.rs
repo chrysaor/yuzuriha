@@ -21,6 +21,7 @@ fn capacity(available_kib: u64) -> usize {
 }
 
 struct Background {
+    serial: bool,
     remaining: usize,
     memory: Option<Box<dyn FnMut() -> Option<u64>>>,
 }
@@ -88,6 +89,20 @@ impl Slot {
             worker: Some(worker),
             ready: Some(wait),
         })
+    }
+
+    fn is_ready(&mut self) -> Result<bool, Error> {
+        let Some(signal) = &self.ready else {
+            return Ok(true);
+        };
+        match signal.try_recv() {
+            Ok(()) => {
+                self.ready = None;
+                Ok(true)
+            }
+            Err(mpsc::TryRecvError::Empty) => Ok(false),
+            Err(mpsc::TryRecvError::Disconnected) => Err(Error::Worker),
+        }
     }
 
     fn wait(&mut self, deadline: Option<Instant>) -> Result<(), Error> {
@@ -181,6 +196,7 @@ impl Batch {
         }
         let mut batch = Self::new(false)?;
         let mut policy = Background {
+            serial: false,
             remaining: turns,
             memory,
         };
@@ -188,6 +204,13 @@ impl Batch {
         batch.width = batch.budget.0.min(turns);
         batch.background = Some(policy);
         batch.fill(None)?;
+        Ok(batch)
+    }
+
+    /// Allow only one unfinished replacement on the single-vCPU guest.
+    pub fn serial(turns: usize) -> Result<Self, Error> {
+        let mut batch = Self::background(turns, None)?;
+        batch.background.as_mut().unwrap().serial = true;
         Ok(batch)
     }
 
@@ -217,11 +240,23 @@ impl Batch {
         self.slots.truncate(target);
         // Only the owner mutates this queue. In-flight construction occupies
         // a slot immediately and an input is sent only after readiness.
+        if policy.serial && self.slots.len() < target {
+            // Prefill waits for every slot. Only the FIFO tail can still be
+            // starting, and a deferred refill always leaves that slot to consume.
+            if let Some(last) = self.slots.back_mut()
+                && !last.is_ready()?
+            {
+                return Ok(());
+            }
+        }
         while self.slots.len() < target {
             if Instant::now() >= deadline {
                 return Err(Error::Deadline);
             }
             self.slots.push_back(Slot::spawn(self.actor.clone())?);
+            if policy.serial {
+                break;
+            }
         }
         Ok(())
     }
@@ -269,5 +304,30 @@ impl Batch {
             .pop_front()
             .ok_or(Error::Worker)?
             .consume(input, deadline)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polling_preserves_readiness_and_detects_failed_construction() {
+        let (tx, rx) = mpsc::channel();
+        let mut slot = Slot {
+            ready: Some(rx),
+            send: None,
+            worker: None,
+        };
+        assert_eq!(slot.is_ready(), Ok(false));
+        tx.send(()).unwrap();
+        drop(tx);
+        assert_eq!(slot.is_ready(), Ok(true));
+        slot.wait(Some(Instant::now() + Duration::from_secs(1)))
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        slot.ready = Some(rx);
+        drop(tx);
+        assert_eq!(slot.is_ready(), Err(Error::Worker));
     }
 }
