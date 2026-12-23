@@ -336,3 +336,28 @@ microseconds, current and peak bytes, memory max events and OOM kills.
 Counters cover initialization, warmup, measurement and drain, including
 the client, server, generator, verifier and V8. A failed container is
 recorded and fails the sweep after the remaining cases run.
+
+### HTTPS connection prewarming
+
+Choose `profile-prime` in Queue HTTP measurements or run
+`sh bench/broker/profile.sh profile-prime` after the release build above.
+For each of 64 and 2048 steps, run baseline, primed, primed, baseline at
+2048 MiB with the same four-second warmup, fault trace and delivery checks.
+
+After the verified probe, the primed fixture issues 8192 HTTP/1.1 requests
+in groups of 128 spaced by 50 ms. A server barrier holds all responses
+until every request arrives on its own connection. All responses must
+complete within a shared 30 s setup deadline. Setup consumes the same
+cgroup budget and precedes the timed trace. This requires a cooperative
+loopback server and thousands of sockets. It is a benchmark experiment.
+The library does not open connections.
+
+- `prime` reports request count and setup milliseconds.
+- `connections` gives cumulative successful server connections (after TLS
+  handshake for HTTPS) after setup, at scheduled arrival offsets 0 and 5 s
+  of measurement, and after drain. These are samples taken by the driver
+  and can lag wall time. Closed connections remain in the count.
+- `denied` gives tenant, driver job cap hits during the first five seconds
+  and remainder, then scheduler QueueFull counts for the same windows.
+  The driver checks its cap first. A cap hit skips scheduler admission.
+  Each rejection counts once and excludes warmup.

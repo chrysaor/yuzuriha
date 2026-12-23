@@ -4,7 +4,7 @@ on:
     inputs:
       scenario:
         type: choice
-        options: [sweep, outage, governor, compute, warm, soak, soak-wait, profile]
+        options: [sweep, outage, governor, compute, warm, soak, soak-wait, profile, profile-prime]
         default: sweep
         required: true
 
@@ -20,11 +20,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - if: inputs.scenario != 'compute' && inputs.scenario != 'warm' && !startsWith(inputs.scenario, 'soak') && inputs.scenario != 'profile'
+      - if: inputs.scenario != 'compute' && inputs.scenario != 'warm' && !startsWith(inputs.scenario, 'soak') && !startsWith(inputs.scenario, 'profile')
         run: cargo build --release --locked --manifest-path bench/Cargo.toml --bin queue_http
       - if: inputs.scenario == 'compute' || inputs.scenario == 'warm'
         run: cargo build --release --locked --manifest-path bench/broker/Cargo.toml --target-dir engine/target --example compute --example warm
-      - if: startsWith(inputs.scenario, 'soak') || inputs.scenario == 'profile'
+      - if: startsWith(inputs.scenario, 'soak') || startsWith(inputs.scenario, 'profile')
         run: cargo build --release --locked --manifest-path bench/broker/Cargo.toml --target-dir engine/target --example warm
       - name: Measure sequential loopback cases
         env:
@@ -38,8 +38,8 @@ jobs:
           for limit in /sys/fs/cgroup/{cpu.max,memory.max}; do
             if test -r "$limit"; then echo "$limit $(cat "$limit")"; fi
           done
-          if [[ "$SCENARIO" = profile ]]; then
-            sh bench/broker/profile.sh 2>&1 | tee results.csv
+          if [[ "$SCENARIO" = profile* ]]; then
+            sh bench/broker/profile.sh "$SCENARIO" 2>&1 | tee results.csv
           elif [[ "$SCENARIO" = soak || "$SCENARIO" = soak-wait ]]; then
             for tenants in 2 4 8 16; do
               duration=60

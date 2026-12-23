@@ -1,6 +1,7 @@
 #!/bin/sh
 # Linux only. Use a local scratch image with the reviewed binary and its loader.
 set -eu
+scenario=${1:-profile}
 root=$PWD
 dir=$(mktemp -d)
 image=
@@ -39,6 +40,15 @@ measure() {
             failed=1
         }
 }
+if [ "$scenario" = profile-prime ]; then
+    for steps in 64 2048; do
+        measure https "$steps" 2048
+        measure https-prime "$steps" 2048
+        measure https-prime "$steps" 2048
+        measure https "$steps" 2048
+    done
+    exit "$failed"
+fi
 for order in '1 2 3 4 5' '5 4 3 2 1'; do
     for i in $order; do
         case $i in

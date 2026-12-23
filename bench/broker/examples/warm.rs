@@ -149,12 +149,12 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap();
     let limit = match mode.as_str() {
         "cold" => 1,
-        "warm" | "soak" | "soak-wait" | "http" | "https" => TURNS,
-        _ => panic!("expected cold, warm, soak, soak-wait, http or https"),
+        "warm" | "soak" | "soak-wait" | "http" | "https" | "https-prime" => TURNS,
+        _ => panic!("expected cold, warm, soak, soak-wait, http, https or https-prime"),
     };
     let tls = match mode.as_str() {
         "http" => Some(false),
-        "https" => Some(true),
+        "https" | "https-prime" => Some(true),
         _ => None,
     };
     let rounds = if tls.is_some() {
@@ -212,7 +212,13 @@ fn main() {
     };
     if long {
         let seconds = std::env::args().nth(3).unwrap().parse().unwrap();
-        runtime.block_on(soak::run(probes, seconds, tls, verify));
+        runtime.block_on(soak::run(
+            probes,
+            seconds,
+            tls,
+            mode == "https-prime",
+            verify,
+        ));
     } else {
         runtime.block_on(outage::run("short", verify));
     }

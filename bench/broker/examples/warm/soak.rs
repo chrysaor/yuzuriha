@@ -66,13 +66,19 @@ struct Completed {
 struct Stats {
     offered: usize,
     ok: usize,
-    rejected: usize,
+    // Scheduled arrivals, first five seconds and remainder.
+    job_cap: [usize; 2],
+    queue_full: [usize; 2],
     expired: usize,
     unavailable: usize,
     failed: usize,
     histogram: Vec<usize>,
 }
 impl Stats {
+    fn rejected(&self) -> usize {
+        self.job_cap.iter().chain(&self.queue_full).sum()
+    }
+
     fn p99(&self) -> usize {
         if self.ok == 0 {
             return 0;
@@ -149,8 +155,13 @@ fn sample(probes: &[Arc<Probe>], second: usize, lag: Duration) {
     );
 }
 
-pub async fn run<F, Fut>(probes: Vec<Arc<Probe>>, seconds: usize, tls: Option<bool>, verify: F)
-where
+pub async fn run<F, Fut>(
+    probes: Vec<Arc<Probe>>,
+    seconds: usize,
+    tls: Option<bool>,
+    prime: bool,
+    verify: F,
+) where
     F: Fn(usize, u32, Instant) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = Result<(), ()>> + Send + 'static,
 {
@@ -169,7 +180,8 @@ where
         })
         .collect();
     let pool = AdaptivePool::new(SLOTS, vec![SLOTS], cfg).unwrap();
-    let (client, server) = Transport::start(SLOTS, tls).await;
+    let (client, server, connections) = Transport::start(SLOTS, tls, prime).await;
+    let after_setup = connections.load(Relaxed);
     let mut stats: Vec<_> = (0..n)
         .map(|_| Stats {
             histogram: vec![0; 2000],
@@ -179,7 +191,7 @@ where
     let mut bins = [0usize; MAX_SECONDS];
     let bins = &mut bins[..seconds];
     let mut jobs = JoinSet::new();
-    let mut early_rejections = 0;
+    let mut opened = [0; 2];
     let mut lag = Duration::ZERO;
     let start = Instant::now() + Duration::from_millis(100);
     for id in 0..(WARM + seconds) * RATE {
@@ -192,9 +204,8 @@ where
         }
         if id >= RATE * WARM {
             let offset = id - RATE * WARM;
-            // Rejections are synchronous. Split by scheduled arrival, before admission.
-            if offset == RATE * 5 {
-                early_rejections = stats[0].rejected;
+            if tls.is_some() && (offset == 0 || offset == RATE * 5) {
+                opened[usize::from(offset != 0)] = connections.load(Relaxed);
             }
             if offset.is_multiple_of(RATE * 10) {
                 sample(&probes, offset / RATE, lag);
@@ -204,10 +215,11 @@ where
         }
         let (tenant, ms) = profile(id, n);
         let measured = id >= WARM * RATE;
+        let window = usize::from(id >= (WARM + 5) * RATE);
         let s = &mut stats[tenant];
         s.offered += usize::from(measured);
         if jobs.len() >= SLOTS + 256 {
-            s.rejected += usize::from(measured);
+            s.job_cap[window] += usize::from(measured);
             continue;
         }
         let deadline = at + LIMIT;
@@ -242,7 +254,7 @@ where
                     }
                 });
             }
-            Err(AdmissionError::QueueFull) => s.rejected += usize::from(measured),
+            Err(AdmissionError::QueueFull) => s.queue_full[window] += usize::from(measured),
             Err(AdmissionError::Expired) => s.expired += usize::from(measured),
             Err(err) => panic!("admission {err:?}"),
         }
@@ -263,24 +275,34 @@ where
     for (i, s) in stats.iter().enumerate() {
         assert_eq!(
             s.offered,
-            s.ok + s.rejected + s.expired + s.unavailable + s.failed
+            s.ok + s.rejected() + s.expired + s.unavailable + s.failed
         );
         println!(
             "tenant,{n},{i},{},{},{},{},{},{},{}",
             s.offered,
             s.ok,
-            s.rejected,
+            s.rejected(),
             s.expired,
             s.unavailable,
             s.failed,
             s.p99()
         );
+        if tls.is_some() {
+            println!(
+                "denied,{i},{},{},{},{}",
+                s.job_cap[0], s.job_cap[1], s.queue_full[0], s.queue_full[1]
+            );
+        }
     }
     if tls.is_some() {
+        let healthy = &stats[0];
+        let early = healthy.job_cap[0] + healthy.queue_full[0];
+        println!("rejections,{early},{}", healthy.rejected() - early);
         println!(
-            "rejections,{},{}",
-            early_rejections,
-            stats[0].rejected - early_rejections
+            "connections,{after_setup},{},{},{}",
+            opened[0],
+            opened[1],
+            connections.load(Relaxed)
         );
     }
     for (minute, window) in bins.chunks(60).enumerate() {

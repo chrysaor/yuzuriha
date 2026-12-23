@@ -7,8 +7,9 @@ use hyper_util::{
     client::legacy::{Client, connect::HttpConnector},
     rt::{TokioExecutor, TokioIo},
 };
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{net::TcpListener, sync::Barrier, task::JoinHandle, task::JoinSet};
 use tokio_rustls::{
     TlsAcceptor,
     rustls::{
@@ -41,10 +42,16 @@ async fn respond(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, In
 }
 
 impl Transport {
-    pub async fn start(slots: usize, tls: Option<bool>) -> (Self, JoinHandle<()>) {
+    pub async fn start(
+        slots: usize,
+        tls: Option<bool>,
+        prime: bool,
+    ) -> (Self, JoinHandle<()>, Arc<AtomicUsize>) {
+        assert!(!prime || tls == Some(true));
+        let connections = Arc::new(AtomicUsize::new(0));
         let Some(tls) = tls else {
             let (addr, handle, client) = super::fixture(slots).await;
-            return (Self::Original(addr, client), handle);
+            return (Self::Original(addr, client), handle, connections);
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -81,21 +88,38 @@ impl Transport {
             .pool_max_idle_per_host(slots)
             .retry_canceled_requests(false)
             .build(connector);
+        let count = connections.clone();
+        let gate = Arc::new(Barrier::new(slots));
         let handle = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 stream.set_nodelay(true).unwrap();
                 let acceptor = acceptor.clone();
+                let count = count.clone();
+                let gate = gate.clone();
                 tokio::spawn(async move {
                     if let Some(tls) = acceptor {
                         if let Ok(Ok(io)) =
                             tokio::time::timeout(Duration::from_secs(2), tls.accept(stream)).await
                         {
+                            count.fetch_add(1, Relaxed);
+                            let service = service_fn(|request: Request<Incoming>| {
+                                let gate = gate.clone();
+                                async move {
+                                    if prime && request.uri().path() == "/prime" {
+                                        // Hold each HTTP/1.1 connection until all slots are occupied.
+                                        gate.wait().await;
+                                        return Ok(Response::new(Full::new(Bytes::new())));
+                                    }
+                                    respond(request).await
+                                }
+                            });
                             let _ = http1::Builder::new()
-                                .serve_connection(TokioIo::new(io), service_fn(respond))
+                                .serve_connection(TokioIo::new(io), service)
                                 .await;
                         }
                     } else {
+                        count.fetch_add(1, Relaxed);
                         let _ = http1::Builder::new()
                             .serve_connection(TokioIo::new(stream), service_fn(respond))
                             .await;
@@ -109,7 +133,44 @@ impl Transport {
             transport.get(0, 1).await.unwrap(),
             (200, Bytes::from(vec![0; 256]))
         );
-        (transport, handle)
+        if prime {
+            let start = std::time::Instant::now();
+            tokio::time::timeout(Duration::from_secs(30), transport.prime(slots))
+                .await
+                .expect("HTTPS prewarm timed out");
+            assert!(connections.load(Relaxed) >= slots);
+            println!("prime,{slots},{}", start.elapsed().as_millis());
+        }
+        (transport, handle, connections)
+    }
+
+    async fn prime(&self, slots: usize) {
+        let Self::Profile(addr, true, client) = self else {
+            unreachable!()
+        };
+        let mut jobs = JoinSet::new();
+        for i in 0..slots {
+            if i > 0 && i % 128 == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let response = client.get(format!("https://{addr}/prime").parse().unwrap());
+            jobs.spawn(async move {
+                let response = response.await.unwrap();
+                assert_eq!(response.status(), 200);
+                assert!(
+                    response
+                        .into_body()
+                        .collect()
+                        .await
+                        .unwrap()
+                        .to_bytes()
+                        .is_empty()
+                );
+            });
+        }
+        while let Some(job) = jobs.join_next().await {
+            job.unwrap();
+        }
     }
 
     pub async fn get(&self, id: usize, ms: u64) -> Result<(u16, Bytes), ()> {
@@ -148,12 +209,15 @@ impl Transport {
 #[tokio::test]
 #[ignore = "requires ephemeral loopback certificates and a local listener"]
 async fn verified_transport() {
-    for tls in [false, true] {
-        let (transport, server) = Transport::start(2, Some(tls)).await;
+    for (tls, prime) in [(false, false), (true, false), (true, true)] {
+        let (transport, server, count) = Transport::start(2, Some(tls), prime).await;
+        let initial = count.load(Relaxed);
+        assert_eq!(initial, if prime { 2 } else { 1 });
         let (code, body) = transport.get(42, 1).await.unwrap();
         assert_eq!(code, 200);
         assert_eq!(&body[..4], 42u32.to_le_bytes());
         assert_eq!(transport.get(1, 0).await.unwrap(), (503, Bytes::new()));
+        assert_eq!(count.load(Relaxed), initial);
         server.abort();
     }
 }
