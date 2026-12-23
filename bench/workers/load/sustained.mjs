@@ -9,26 +9,29 @@ import { profile, modes, phases, trace } from './trace.mjs';
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
-const { phaseCount = 500, rounds, linux } = profile(flag);
-const jobs = trace(phaseCount, 2);
+assert.ok(['--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
+const jobs = trace(phaseCount, interval);
+const arms = selected ?? modes;
+const arm = row => selected ? row.policy : row.mode;
 const records = [];
 const seen = new Set();
 for await (const line of createInterface({ input: process.stdin })) {
-  assert.ok(records.length < rounds * modes.length, 'unexpected extra trial');
+  assert.ok(records.length < rounds * arms.length, 'unexpected extra trial');
   const row = JSON.parse(line);
-  const round = Math.floor(records.length / modes.length) + 1;
+  const round = Math.floor(records.length / arms.length) + 1;
   assert.equal(row.round, round);
-  assert.ok(modes.includes(row.mode));
-  const key = round + '/' + row.mode;
+  assert.ok(arms.includes(arm(row)));
+  const key = round + '/' + arm(row);
   assert.ok(!seen.has(key), 'duplicate arm ' + key);
   seen.add(key);
   const { sent, replies, ...record } = row;
   record.sha256 = createHash('sha256').update(line).digest('hex');
   try {
     assert.equal(row.guard, false);
-    assert.equal(row.policy, undefined);
-    assert.equal(row.activePolicy, undefined);
+    if (selected) assert.equal(row.mode, service);
+    else assert.equal(row.policy, undefined);
+    assert.equal(row.activePolicy, row.policy);
     assert.equal(row.failure, undefined);
     checkRun([records[0] ?? row, row]);
     if (linux) {
@@ -57,13 +60,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   records.push(record);
   console.log(JSON.stringify(record));
 }
-assert.equal(records.length, rounds * modes.length, 'missing trials');
+assert.equal(records.length, rounds * arms.length, 'missing trials');
 if (process.exitCode) {
   console.error('Invalid study. No comparative estimates.');
 } else {
   const groups = new Map();
-  for (const mode of modes) {
-    const group = records.filter(row => row.mode === mode);
+  for (const mode of arms) {
+    const group = records.filter(row => arm(row) === mode);
     groups.set(mode, group);
     const outcomes = {};
     for (const key of ['delivered', 'deadline', 'cancelled', 'rejected']) {
@@ -85,7 +88,26 @@ if (process.exitCode) {
       max_lag_ms: Math.max(...group.map(row => row.lag_max_ms)),
     }));
   }
-  if (rounds >= 20) {
+  if (selected) {
+    const base = groups.get('slots8');
+    const wider = groups.get('slots16');
+    const ratio = pairedRatio(wider, base);
+    const cpu = group => median(group.map(row =>
+      (row.after.cpu_s - row.before.cpu_s) * 1e6 / row.total.delivered));
+    const rss = group => median(group.map(row => row.after.rss_kib));
+    const phaseOk = records.every(row => phases.every(phase => {
+      const p99 = row.phases[phase].p99_ms;
+      return p99 !== null && p99 < 100;
+    }));
+    const defined = records.every(row => row.total.delivered > 0);
+    console.error('slots16 / slots8', JSON.stringify({
+      ratio,
+      median_cpu_us_per_delivery: defined ? [cpu(base), cpu(wider)] : null,
+      phaseOk,
+      meetsCriteria: defined && ratio !== null && ratio.ci95[0] > 1 && phaseOk &&
+        cpu(wider) <= 1.1 * cpu(base) && rss(wider) <= 1.1 * rss(base),
+    }));
+  } else if (rounds >= 20) {
     for (const baseline of ['tokio', 'node']) {
       console.error('adaptive /', baseline, JSON.stringify(pairedRatio(
         groups.get('adaptive'), groups.get(baseline))));

@@ -11,8 +11,6 @@ use tokio::{
 };
 use yuzuriha::{AdaptivePool, AdmissionError, Failure, Tenant, TenantPolicy};
 
-const CAP: usize = 8;
-
 async fn work(id: usize, tenant: usize, kind: &str) -> Result<usize, ()> {
     // Cancel a stalled lookup or hold the slot through consumer acknowledgement.
     match kind {
@@ -48,6 +46,10 @@ async fn main() {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
     let flag = std::env::args().nth(2);
+    let cap = match flag.as_deref() {
+        Some("--slots16") if mode == "adaptive" => 16,
+        _ => 8,
+    };
     let queue = match flag.as_deref() {
         Some("--queue4") => 4,
         Some("--queue8" | "--peer8") => 8,
@@ -56,6 +58,7 @@ async fn main() {
     };
     let immediate = if queue == 0 { "" } else { " 0" };
     let policy = match flag.as_deref() {
+        Some("--slots8" | "--slots16") if mode == "adaptive" => TenantPolicy::Fixed,
         None | Some("--guard" | "--fixed") => TenantPolicy::Fixed,
         Some("--dynamic" | "--queue4" | "--queue8" | "--queue16" | "--peer8")
             if mode == "adaptive" =>
@@ -66,13 +69,13 @@ async fn main() {
         }
         _ => panic!("unsupported policy"),
     };
-    let guard = flag.is_some() && policy == TenantPolicy::Fixed;
+    let guard = matches!(flag.as_deref(), Some("--guard" | "--fixed"));
     let cfg = Tenant {
-        base: CAP / 2,
-        max: CAP,
+        base: cap / 2,
+        max: cap,
         weight: 1,
         queue,
-        routes: vec![CAP],
+        routes: vec![cap],
     };
     let mut first = cfg.clone();
     if flag.as_deref() == Some("--peer8") {
@@ -80,16 +83,16 @@ async fn main() {
     }
     let first_queue = first.queue;
     if guard {
-        first.max = CAP / 2;
+        first.max = cap / 2;
     }
     let pool = AdaptivePool::with_policies(
-        CAP,
-        vec![CAP],
+        cap,
+        vec![cap],
         vec![(first, policy), (cfg, TenantPolicy::Fixed)],
     )
     .unwrap();
-    let first_slots = Arc::new(Semaphore::new(CAP / 2));
-    let slots = Arc::new(Semaphore::new(CAP));
+    let first_slots = Arc::new(Semaphore::new(cap / 2));
+    let slots = Arc::new(Semaphore::new(cap));
     let mut jobs = JoinSet::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let origin = Instant::now();
@@ -112,6 +115,8 @@ async fn main() {
                 TenantPolicy::Dynamic { .. } if queue == 16 => "queue16",
                 TenantPolicy::Dynamic { .. } => "dynamic",
                 TenantPolicy::Fixed if guard => "fixed",
+                TenantPolicy::Fixed if cap == 16 => "slots16",
+                TenantPolicy::Fixed if flag.as_deref() == Some("--slots8") => "slots8",
                 TenantPolicy::Fixed => "shared",
             };
             println!("{active}");
@@ -201,6 +206,6 @@ async fn main() {
     }
     assert_eq!(pool.snapshot().active, 0);
     assert_eq!(pool.snapshot().queued, [0, 0]);
-    assert_eq!(slots.available_permits(), CAP);
-    assert_eq!(first_slots.available_permits(), CAP / 2);
+    assert_eq!(slots.available_permits(), cap);
+    assert_eq!(first_slots.available_permits(), cap / 2);
 }

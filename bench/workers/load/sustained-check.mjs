@@ -1,4 +1,4 @@
-// Replay the short pilot independently of the failed five-minute study.
+// Replay the pilots and width study independently of the failed five-minute study.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -6,10 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { profile } from './trace.mjs';
 
-const readPilot = name => gunzipSync(readFileSync(new URL(name, import.meta.url)))
+const readLines = name => gunzipSync(readFileSync(new URL(name, import.meta.url)))
   .toString().trim().split('\n');
-const lines = readPilot('sustained-smoke.jsonl.gz');
-const linux = readPilot('linux-smoke.jsonl.gz');
+const lines = readLines('sustained-smoke.jsonl.gz');
+const linux = readLines('linux-smoke.jsonl.gz');
 const script = fileURLToPath(new URL('sustained.mjs', import.meta.url));
 const { phaseCount, rounds } = profile('--limited-sustained');
 assert.equal(phaseCount, 30_000);
@@ -22,11 +22,11 @@ function replay(change, expected, flag = '--limited-smoke', pilot = lines) {
   const run = spawnSync(process.execPath, [script, flag], { input, encoding: 'utf8' });
   assert.equal(run.status, expected, run.stderr);
   if (expected) {
-    assert.doesNotMatch(run.stderr, /median_delivered_s|adaptive \/ /);
+    assert.doesNotMatch(run.stderr, /median_delivered_s|meetsCriteria|adaptive \/ /);
   } else {
     assert.match(run.stderr, /median_delivered_s/);
     const result = run.stdout.trim().split('\n').map(line => JSON.parse(line));
-    assert.equal(result.length, 3);
+    assert.equal(result.length, rows.length);
     for (const record of result) {
       assert.match(record.sha256, /^[a-f0-9]{64}$/);
       assert.equal(record.replies, undefined);
@@ -51,3 +51,9 @@ replay(rows => { rows[1].generator.before.cpuset = '0'; }, 1, '--linux-smoke', l
 replay(rows => { rows[2].after.cpuset = '1'; }, 1, '--linux-smoke', linux);
 replay(rows => { rows[0].generator.after.limits.swap = '1'; }, 1, '--linux-smoke', linux);
 replay(rows => { rows[2].generator.image = rows[2].warm_sha256; }, 1, '--linux-smoke', linux);
+
+const width = readLines('linux-width.jsonl.gz');
+replay(() => {}, 0, '--linux-width', width);
+replay(rows => { rows[0].activePolicy = 'slots32'; }, 1, '--linux-width', width);
+replay(rows => { rows[1].policy = rows[0].policy; }, 1, '--linux-width', width);
+replay(rows => rows.pop(), 1, '--linux-width', width);

@@ -11,12 +11,11 @@ import { fileURLToPath } from 'node:url';
 import { usesQueue, profile, checkSamples, budget, modes, phases, trace, summarize } from './trace.mjs';
 
 const smoke = process.argv[2] === '--smoke';
-const { selected, service, limited, linux, phaseCount, rounds = smoke ? 1 : 3 } = profile(process.argv[2]);
+const { selected, service, limited, linux, phaseCount, interval = 2, rounds = smoke ? 1 : 3 } = profile(process.argv[2]);
 const comparison = selected !== undefined;
 const protection = !limited && (comparison || process.argv[2] === '--protection');
 assert.ok(smoke || limited || protection || process.argv[2] === '--paired' || process.argv[2] === '--sample');
 const count = phaseCount ?? (smoke ? 24 : 500);
-const interval = 2;
 const jobs = trace(count, interval);
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 

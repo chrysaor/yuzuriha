@@ -14,17 +14,23 @@ function start(mode, row, flags, cpu) {
 }
 
 export async function linuxTrial(row) {
-  const service = start(row.mode, row, [], 0);
+  const flags = row.policy ? ['--' + row.policy] : [];
+  const service = start(row.mode, row, flags, 0);
   const generator = row.generator = {};
   let driver;
   const timer = setTimeout(() => {
     service.child.kill('SIGKILL');
     driver?.child.kill('SIGKILL');
-  }, row.count * 10 + 15_000);
+  }, row.count * 5 * row.interval + 15_000);
   try {
-    driver = start('generator', generator, [String(row.count)], 1);
+    driver = start('generator', generator, [String(row.count), String(row.interval)], 1);
     assert.equal((await service.lines.next()).value, 'ready');
     assert.equal((await driver.lines.next()).value, 'generator-ready');
+    if (row.policy) {
+      service.child.stdin.write('policy\n');
+      row.activePolicy = (await service.lines.next()).value;
+      assert.equal(row.activePolicy, row.policy);
+    }
     row.before = service.sample();
     generator.before = driver.sample();
     driver.child.stdin.write('ready\n');

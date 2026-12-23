@@ -922,3 +922,65 @@ Neither comparison supports a 10× claim. Occasional generator delays
 exceeded the entire deadline in every arm. The services share host
 scheduling and the relay. These are fixture results at a fixed offer
 rate. They establish neither peak throughput nor equivalent isolation.
+
+## High-load slot sizing on Linux
+
+[Study #64](https://github.com/chrysaor/yuzuriha/issues/64) compares
+two configurations of the same Rust AdaptivePool service. Use the
+[Linux setup](#matched-linux-generator-and-service) and pinned images
+above. Each paired round randomly orders 8 and 16 shared slots. Each
+service reports its configured width before warmup. Each tenant has a
+base of half the pool, can borrow up to the entire pool and has no
+queue. The single upstream cap scales with pool width. Both configurations
+use the fixed policy, one service vCPU and a separate generator vCPU.
+
+Each arm receives one arrival per millisecond for five seconds. The
+normal, skew, stall, recovery and slow phases each last one second.
+All requests have a 100 ms deadline from scheduled arrival. This tests
+short overload episodes at twice the offered rate of #63. The two
+studies differ in both duration and load, so compare widths within #64.
+
+```sh
+make load-linux-width > target/width.jsonl
+node bench/workers/load/sustained.mjs --linux-width < target/width.jsonl > target/width-summary.jsonl
+gzip -dc bench/workers/load/linux-width.jsonl.gz | node bench/workers/load/sustained.mjs --linux-width > /dev/null
+```
+
+The adoption rule requires the lower bound of the 95% paired bootstrap
+interval for timely deliveries/s to exceed 1, every successful phase
+p99 to be defined and below 100 ms, and at most 10% increases in both
+median CPU time per delivery and median end RSS. CPU time per delivery
+divides the service cgroup CPU delta by timely successes within each
+trial, including the CPU cost of unsuccessful work and boundary probes.
+
+### Slot sizing results, 2026-12-24 KST
+
+The [raw study](linux-width.jsonl.gz) contains all 40 trials in 20
+randomized pairs, with 200,000 validated terminal replies and no
+replacement trials. The M3 Max, macOS 26.6.2, Colima Linux VM (6 vCPUs,
+16 GiB), image IDs, relay and container limits match the Linux study
+above. The new Rust release fixture SHA-256 was
+`074cb7d8c1c757c21429bf640c5065eb14ead8b3f91ed6fb6db8ccbebb53b94b`.
+The maximum observed change in clock offset was 1 ms.
+
+| Slots | Median timely replies/s | Median successful p99 ms | Median CPU µs/delivery | Median end RSS KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 455.28 | 44.99 | 62.09 | 704 |
+| 16 | 745.31 | 45.16 | 38.78 | 700 |
+
+| Slots | Delivered | Deadline | Cancelled | Rejected |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 46,089 | 1,385 | 539 | 51,987 |
+| 16 | 75,139 | 2,719 | 1,140 | 21,002 |
+
+The median paired delivery ratio was 1.630× (95% bootstrap interval
+1.618–1.644). The largest successful phase p99 was 66.16 ms.
+Sixteen slots met the rule for this fixture. Total median service CPU
+time rose slightly from 0.143 to 0.146 seconds per trial. More calls
+finished within the deadline, lowering CPU cost per timely reply.
+
+Wider admission also let more stalled and cancelled calls enter.
+Deadline outcomes rose from 1.385% to 2.719% of all arrivals. Check
+upstream concurrency, cancellation safety and per-call memory before
+raising the limit. These short local trials simulate I/O. They do not
+measure an external service or change any library defaults.

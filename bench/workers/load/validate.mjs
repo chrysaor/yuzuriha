@@ -4,7 +4,7 @@ import { phases, summarize, usesQueue } from './trace.mjs';
 // Derive the expected length and elapsed floor from the caller's fixed trace.
 export function validateTrial(row, jobs) {
   assert.equal(row.count, jobs.length / phases.length);
-  assert.equal(row.interval, 2);
+  assert.equal(row.interval, jobs[1].scheduled - jobs[0].scheduled);
   assert.equal(row.sent.length, jobs.length);
   assert.deepEqual(row.total, summarize(jobs, row.replies));
   for (const [i, reply] of row.replies.entries()) {

@@ -7,8 +7,9 @@ import { clock } from './limited.mjs';
 import { budget, trace } from './trace.mjs';
 
 const count = Number(process.argv[2]);
-assert.ok(count === 500 || count === 30_000);
-const jobs = trace(count, 2);
+const interval = Number(process.argv[3]);
+assert.ok(interval === 1 ? count === 1000 : interval === 2 && (count === 500 || count === 30_000));
+const jobs = trace(count, interval);
 const stream = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const pipe = { stdin: process.stdout };
 const row = { sent: [], replies: [] };
