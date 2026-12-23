@@ -78,6 +78,7 @@ engine-check:
 	cargo fmt --manifest-path engine/Cargo.toml --check
 	cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets -- -D warnings
 	cargo test --locked --manifest-path engine/Cargo.toml -- --show-output
+	cargo test --locked --manifest-path engine/Cargo.toml --example vsock
 	cargo run --locked --manifest-path engine/Cargo.toml --example run
 	cargo run --locked --manifest-path engine/Cargo.toml --example lookup
 	cargo run --locked --manifest-path engine/Cargo.toml --example prepared
@@ -156,3 +157,7 @@ vsock-check:
 	cargo fmt --manifest-path verification/vsock/Cargo.toml --check
 	cargo clippy --locked --manifest-path verification/vsock/Cargo.toml --all-targets -- -D warnings
 	cargo test --locked --manifest-path verification/vsock/Cargo.toml
+
+.PHONY: firecracker-v8
+firecracker-v8:
+	sh verification/firecracker.sh v8

@@ -12,6 +12,8 @@ archive. On macOS arm64 the local check used the default release archive,
 SHA-256 `f122dc10a7007ed2f7473c3f99abef18d728f78b12bbc110ebf3254bd5d21985`
 (compressed). This observation does not authenticate other builds.
 
+For an opt-in ARM64 guest run, see the [Firecracker V8 check](../docs/isolation.md#reviewed-typescript-in-the-guest).
+
 ## Prepare a reviewed module once
 
 Run `cargo run --locked --manifest-path engine/Cargo.toml --example prepared`

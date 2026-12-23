@@ -216,3 +216,36 @@ Within the 30-second container timeout the test observed, in order:
 
 The run logged cache topology, PCI option and SELinux deprecation warnings.
 The profile stopped and the original Docker context remained active.
+
+### Reviewed TypeScript in the guest
+
+After the same setup, run `make firecracker-v8` with the profile stopped.
+This boots a fresh guest for one request. The [guest example](../engine/examples/vsock.rs)
+embeds [double.ts](../engine/examples/double.ts). It transforms TypeScript
+and executes the async export inside the guest using `Trust::Reviewed` and
+the engine's five-second deadline. No script, trust setting or tool grant
+travels on the wire.
+
+The [protocol](../verification/vsock/src/lib.rs) uses a distinct `D` request
+with a random 52-bit unsigned integer. Doubling the largest input still
+produces an exact JavaScript integer. The guest rejects larger inputs before
+execution. It parses the JSON result as an unsigned integer and sends `R`.
+The host computes the expected double independently and acknowledges only
+a match. Any execution error ends the exchange without a result. The host
+requires guest power down, successful VMM exit and both
+`YUZURIHA_V8_DOUBLE_OK` and `YUZURIHA_VSOCK_OK`.
+
+The script builds a static ARM64 musl guest in the dev profile without
+debug information. It pins the compressed [V8 158.1.0 archive](https://github.com/denoland/rusty_v8/releases/tag/v158.1.0)
+and [Debian ARM64 cross library](https://deb.debian.org/debian/pool/main/g/gcc-12-cross/)
+by SHA-256. macOS bsdtar extracts libgcc.a locally for V8's ARM64
+`__clear_cache` reference. No system package installation is needed.
+The lightweight smoke test skips both downloads.
+
+On the same M3 Max setup the V8 check passed with one vCPU, 512 MiB guest
+RAM and a 768 MiB container limit. The guest mounts its own devtmpfs and
+procfs. The network, task, swap and 30-second watchdog limits remain the
+same. These are test settings, with no minimum-memory or throughput claim.
+`make engine-check` also exercises the module at zero, 21 and the maximum
+input without KVM. The VM test remains opt-in. A correct reply provides
+no attestation, and untrusted execution remains disabled.
