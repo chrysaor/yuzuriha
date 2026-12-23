@@ -164,6 +164,8 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap();
     let h2 = match mode.as_str() {
         "https-h2" => transport::H2::Shared,
+        "h2-delay" => transport::H2::Delayed { cut: false },
+        "h2-cut" => transport::H2::Delayed { cut: true },
         "h2-100" => transport::H2::Isolated(100),
         "h2-250" => transport::H2::Isolated(250),
         "h2-500" => transport::H2::Isolated(500),
@@ -176,7 +178,7 @@ fn main() {
         | "https-timed" | "https-affine" => TURNS,
         _ => {
             panic!(
-                "expected cold, warm, soak, soak-wait, http, https, https-prime, https-drain, https-timed, https-affine, https-h2, h2-100, h2-250 or h2-500"
+                "expected cold, warm, soak, soak-wait, http, https, https-prime, https-drain, https-timed, https-affine, https-h2, h2-100, h2-250, h2-500, h2-delay or h2-cut"
             )
         }
     };

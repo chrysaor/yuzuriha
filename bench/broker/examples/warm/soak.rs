@@ -13,7 +13,7 @@ use tokio::{
 };
 use yuzuriha::{AdaptivePool, AdmissionError, Failure, Tenant};
 
-const RATE: usize = 15_000;
+pub(super) const RATE: usize = 15_000;
 const MAX_SECONDS: usize = 3600;
 const SLOTS: usize = 8192;
 
@@ -110,6 +110,7 @@ impl Delay {
 
 #[derive(Default)]
 struct Stats {
+    after_cut: usize,
     queued: Delay,
     collected: Delay,
     offered: usize,
@@ -172,6 +173,7 @@ fn record(row: Completed, collected: Duration, stats: &mut [Stats], seconds: &mu
                     s.queued.push(elapsed);
                 }
                 s.ok += 1;
+                s.after_cut += usize::from(row.id >= (WARM + 21) * RATE);
                 s.histogram[latency.as_millis() as usize] += 1;
             }
             Ok((false, _)) => s.unavailable += 1,
@@ -249,6 +251,7 @@ pub async fn run<F, Fut>(
     let mut bins = [0usize; MAX_SECONDS];
     let bins = &mut bins[..seconds];
     let mut jobs = JoinSet::new();
+    let mut evicted = 0;
     let mut opened = [0; 2];
     let mut lag = Duration::ZERO;
     let start = Instant::now() + Duration::from_millis(100);
@@ -283,6 +286,16 @@ pub async fn run<F, Fut>(
                 && matches!(offset / RATE, 0 | 2 | 5 | 10 | 12 | 15)
             {
                 connections.sample(offset / RATE);
+            }
+            if offset.is_multiple_of(RATE)
+                && matches!(h2, super::transport::H2::Delayed { .. })
+                && let Transport::Isolated(pools) = &client
+            {
+                let removed = pools.evict(Duration::from_secs(2));
+                evicted += removed;
+                if removed > 0 {
+                    println!("evict,{},{}", offset / RATE, removed);
+                }
             }
             if offset.is_multiple_of(RATE * 10) {
                 sample(&probes, offset / RATE, lag);
@@ -347,6 +360,16 @@ pub async fn run<F, Fut>(
     if let Transport::Isolated(pools) = &client {
         pools.report();
         assert_eq!(connections.denied.load(Relaxed), 0);
+    }
+    if let super::transport::H2::Delayed { cut } = h2 {
+        let later = stats[1].after_cut;
+        let closed = connections.closed.load(Relaxed);
+        println!("recovery,{cut},{evicted},{closed},{later}");
+        if cut {
+            assert!(stats[1].failed > 0, "forced disconnect did not surface");
+        }
+        assert_eq!(connections.cut.load(Relaxed), cut);
+        assert!(later > 0);
     }
     server.abort();
     let snapshot = pool.snapshot();

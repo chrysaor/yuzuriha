@@ -48,6 +48,7 @@ case "$scenario" in
         done
         exit "$failed"
         ;;
+    profile-recovery) baseline=h2-delay; variant=h2-cut; set -- 8192 ;;
     profile-reuse) baseline=https-affine; variant=https-h2; set -- 8192 ;;
     profile-verifier) baseline=https-timed; variant=https-affine; set -- 8192 ;;
     profile-prime) variant=https-prime; set -- 64 2048 ;;

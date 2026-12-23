@@ -28,6 +28,9 @@ use tokio_rustls::{
 pub struct Connections {
     pub opened: AtomicUsize,
     pub denied: AtomicUsize,
+    pub cut: AtomicBool,
+    pub closed: AtomicUsize,
+
     handshake_ns: AtomicU64,
     failed: AtomicUsize,
     first: AtomicUsize,
@@ -73,6 +76,7 @@ pub enum H2 {
     Off,
     Shared,
     Isolated(usize),
+    Delayed { cut: bool },
 }
 
 impl H2 {
@@ -116,6 +120,7 @@ impl Transport {
         let h2 = protocol.enabled();
         let streams = match protocol {
             H2::Isolated(limit) => limit,
+            H2::Delayed { .. } => 100,
             _ => slots,
         };
         assert!(!h2 || (tls == Some(true) && !prime));
@@ -154,8 +159,10 @@ impl Transport {
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-        let transport = if let H2::Isolated(limit) = protocol {
-            Self::Isolated(Arc::new(Pools::new(addr, &config, tenants, limit)))
+        let delayed = matches!(protocol, H2::Delayed { .. });
+        let isolated = delayed || matches!(protocol, H2::Isolated(_));
+        let transport = if isolated {
+            Self::Isolated(Arc::new(Pools::new(addr, &config, tenants, streams)))
         } else {
             let connector = HttpsConnectorBuilder::new()
                 .with_tls_config(config)
@@ -200,6 +207,9 @@ impl Transport {
                         count.opened.fetch_add(1, Relaxed);
                         let used = AtomicBool::new(false);
                         let owner = AtomicUsize::new(usize::MAX);
+                        let lifecycle = count.clone();
+                        let close = Arc::new(tokio::sync::Notify::new());
+                        let signal = close.clone();
                         let service = service_fn(move |request: Request<Incoming>| {
                             let gate = gate.clone();
                             if used.swap(true, Relaxed) {
@@ -207,11 +217,29 @@ impl Transport {
                             } else {
                                 count.first.fetch_add(1, Relaxed);
                             }
-                            let denied = matches!(protocol, H2::Isolated(_))
-                                && !pools::authorized(&request, tenants, &owner);
+                            let denied = isolated && !pools::authorized(&request, tenants, &owner);
                             if denied {
                                 count.denied.fetch_add(1, Relaxed);
                             }
+                            let delay = if delayed && !denied {
+                                let id = request.uri().path()[1..]
+                                    .split_once('/')
+                                    .unwrap()
+                                    .0
+                                    .parse::<usize>()
+                                    .unwrap();
+                                // Drop exactly one busy peer connection at the first eligible request.
+                                if matches!(protocol, H2::Delayed { cut: true })
+                                    && owner.load(Relaxed) == 1
+                                    && id >= (super::WARM + 20) * super::soak::RATE
+                                    && !count.cut.swap(true, Relaxed)
+                                {
+                                    signal.notify_one();
+                                }
+                                Some(Duration::from_millis(10 + ((id * 17) % 21) as u64))
+                            } else {
+                                None
+                            };
                             let mut slow =
                                 Slow(request.uri().path().ends_with("/3000").then(|| {
                                     count.slow.fetch_add(1, Relaxed);
@@ -230,6 +258,9 @@ impl Transport {
                                     gate.wait().await;
                                     return Ok(Response::new(Full::new(Bytes::new())));
                                 }
+                                if let Some(delay) = delay {
+                                    tokio::time::sleep(delay).await;
+                                }
                                 let response = respond(request).await;
                                 slow.0 = None;
                                 drop(slow);
@@ -237,10 +268,18 @@ impl Transport {
                             }
                         });
                         if h2 {
-                            let _ = http2::Builder::new(TokioExecutor::new())
+                            let connection = http2::Builder::new(TokioExecutor::new())
                                 .max_concurrent_streams(streams as u32)
-                                .serve_connection(TokioIo::new(io), service)
-                                .await;
+                                .serve_connection(TokioIo::new(io), service);
+                            if matches!(protocol, H2::Delayed { cut: true }) {
+                                tokio::select! {
+                                    _ = close.notified() => {},
+                                    _ = connection => {},
+                                }
+                            } else {
+                                let _ = connection.await;
+                            }
+                            lifecycle.closed.fetch_add(1, Relaxed);
                         } else {
                             let _ = http1::Builder::new()
                                 .serve_connection(TokioIo::new(io), service)
@@ -447,4 +486,48 @@ pub fn counters(stage: &str, mb: u64) {
         field("memory.events", "max")
     );
     assert_eq!(oom, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires ephemeral loopback certificates, Node and a local listener"]
+async fn verified_transport_live_settings_and_disconnect() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let mut peer = Command::new("node")
+        .args(["--input-type=module", "-e", include_str!("settings.mjs")])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    BufReader::new(peer.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    let addr = SocketAddr::from(([127, 0, 0, 1], port.trim().parse::<u16>().unwrap()));
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(std::fs::read("ca.der").unwrap()))
+        .unwrap();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let pools = Pools::new(addr, &config, 2, 2);
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        assert_eq!(pools.get(0, 0, 1).await.unwrap().1, "lowered");
+        let (a, b) = tokio::join!(pools.get(0, 1, 1), pools.get(0, 2, 1));
+        assert_eq!(a.unwrap().1, "pair");
+        assert_eq!(b.unwrap().1, "pair");
+        assert!(pools.get(0, 4, 1).await.is_err());
+        assert_eq!(pools.get(0, 5, 1).await.unwrap().1, "recovered");
+        pools.report();
+    })
+    .await;
+    drop(pools);
+    let _ = peer.kill();
+    peer.wait().unwrap();
+    result.unwrap();
 }

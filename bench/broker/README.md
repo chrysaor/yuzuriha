@@ -482,3 +482,35 @@ with the TLS counters for actual connections, including replacements.
 This loopback fixture uses synthetic identities and stable SETTINGS.
 It does not test real credentials, rotation, changing peer limits,
 idle eviction or wide-area network behavior.
+
+### Idle eviction, live SETTINGS and forced disconnects
+
+Run `profile-recovery` in Queue HTTP measurements or
+`sh bench/broker/profile.sh profile-recovery` after the release build.
+Compare delayed control, disconnect, disconnect, delayed control. Use
+the isolated 100-stream setup above with a deterministic 10–30 ms
+additional delay per request before the fixture responds. This simulates
+response latency only. It does not model TCP congestion or packet loss.
+
+Once per scheduled second, evict clients with zero reservations for at
+least two seconds. The last release starts the idle interval. Client
+destruction occurs outside the usage lock. The `pool` client count now
+reports clients retained after drain. Each `evict` row gives scheduled
+second and clients removed. At the first request for tenant 1 scheduled
+at or after second 20, the disconnect case drops that server connection
+with its active streams. Count errors and do not retry. The `recovery`
+row gives disconnect mode, total clients evicted, completed server
+connection tasks at drain and timely tenant 1 successes for arrivals
+from second 21 onward. A disconnect must surface an error and subsequent
+traffic must succeed. The original two-second deadlines still apply.
+
+The separate `verified_transport_live_settings_and_disconnect` test
+uses Node.js 24 and the temporary TLS certificates from
+`sh bench/broker/profile.sh test /absolute/path/to/warm-test-binary`.
+The peer lowers the stream limit from two to one and raises it back
+to two on the same connection. It checks ordering around SETTINGS
+acknowledgements, holds a stream open through the increase, closes
+the session during a request and rejects duplicate IDs. A later request
+must use a fresh connection. Hyper enforces the negotiated limit within
+each client. The pool budget remains fixed and the performance trace
+uses constant SETTINGS. The Node peer runs only in this test.
