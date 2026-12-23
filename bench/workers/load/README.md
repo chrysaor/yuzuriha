@@ -984,3 +984,79 @@ Deadline outcomes rose from 1.385% to 2.719% of all arrivals. Check
 upstream concurrency, cancellation safety and per-call memory before
 raising the limit. These short local trials simulate I/O. They do not
 measure an external service or change any library defaults.
+
+## Dynamic borrowing and a bounded peer queue
+
+[Study #66](https://github.com/chrysaor/yuzuriha/issues/66) keeps the
+[slot sizing fixture](#high-load-slot-sizing-on-linux) at 16 slots and
+1,000 arrivals/s. Each randomized round includes three configurations.
+
+- `slots16` allows both tenants to borrow up to the full pool.
+- `dynamic16` caps new grants for tenant 0 at its eight-slot base
+  whenever one of its active calls reaches 20 ms. Existing calls keep
+  their grants. Tenant 1 keeps fixed borrowing.
+- `peer16x8` adds eight waiting entries for tenant 1 to `dynamic16`.
+  Tenant 0 still has no queue. Requests keep the original 100 ms
+  deadline throughout admission and execution.
+
+The host chooses tenant 1 as the priority peer in advance. Only tenant
+0 gets simulated stalls and slow consumption. This is an asymmetric
+configuration, so check both tenants before recommending it. The queue
+must reduce deadline outcomes without raising rejections or reducing
+either tenant's timely replies relative to fixed admission. The lower
+95% paired bootstrap bound for the delivery ratio must reach 0.99.
+
+Use the same pinned images and the separate Linux generator. Each
+trial checks its service configuration before warmup. The queued
+protocol includes a host-side wait in microseconds from submission
+to operation entry, or elapsed time through expiry before entry.
+Immediate rejections carry zero. This includes scheduling delay and
+differs from the crate's queue residence measurement.
+
+```sh
+make load-linux-peer > target/peer.jsonl
+node bench/workers/load/sustained.mjs --linux-peer < target/peer.jsonl > target/peer-summary.jsonl
+gzip -dc bench/workers/load/linux-peer.jsonl.gz | node bench/workers/load/sustained.mjs --linux-peer > /dev/null
+```
+
+### Peer queue results, 2026-12-24 KST
+
+The [raw study](linux-peer.jsonl.gz) contains 60 complete trials in 20
+randomized triples. All 300,000 arrivals had a validated outcome. No
+trial was repeated. The host was an M3 Max running macOS 26.6.2 and
+Colima (6 vCPUs, 16 GiB). The same pinned Alpine images and CPU
+affinity as #64 applied. Each container had a one-vCPU quota and
+256 MiB. The maximum calibrated clock shift was 1 ms. The release
+fixture SHA-256 was
+`4344842e2adfa0670a2a99caaac33b485537760ee5a81e24b9e4f50a432c1442`.
+
+Medians across trials include drain in the delivery rate. Successful
+p99 measures from scheduled arrival. CPU includes unsuccessful work.
+
+| Policy | Timely replies/s | Successful p99 ms | CPU µs/delivery | Final RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed | 743.57 | 44.84 | 41.70 | 748 |
+| Dynamic | 825.19 | 44.67 | 38.21 | 752 |
+| Dynamic + peer queue | 828.96 | 44.41 | 39.14 | 752 |
+
+| Policy | Tenant | Delivered | Deadline | Cancelled | Rejected |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 0 | 43,174 | 2,705 | 1,175 | 10,946 |
+| Fixed | 1 | 31,426 | 0 | 0 | 10,574 |
+| Dynamic | 0 | 41,155 | 1,590 | 799 | 14,456 |
+| Dynamic | 1 | 41,467 | 0 | 0 | 533 |
+| Dynamic + peer queue | 0 | 41,104 | 1,589 | 752 | 14,555 |
+| Dynamic + peer queue | 1 | 41,889 | 0 | 0 | 111 |
+
+Compared with fixed admission, the median paired delivery ratio was
+1.109× for dynamic borrowing (95% bootstrap interval 1.105–1.111)
+and 1.115× with the peer queue (1.108–1.119). Adding the queue to
+dynamic borrowing alone yielded 1.0046× (1.0025–1.0060). The median
+trial p99 of tenant 1 admission wait was 110.5 µs with the queue.
+
+The combined policy missed the adoption rule. It reduced total deadline
+outcomes from 2,705 to 1,589 and rejections from 21,520 to 14,666.
+Tenant 1 gained 10,463 timely deliveries while tenant 0 lost 2,070.
+The gain mostly came from limiting borrowing. Hosts should weigh the
+cost to tenant 0 before choosing this priority arrangement. These short
+simulated I/O trials do not change any library default.

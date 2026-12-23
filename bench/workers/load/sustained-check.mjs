@@ -57,3 +57,16 @@ replay(() => {}, 0, '--linux-width', width);
 replay(rows => { rows[0].activePolicy = 'slots32'; }, 1, '--linux-width', width);
 replay(rows => { rows[1].policy = rows[0].policy; }, 1, '--linux-width', width);
 replay(rows => rows.pop(), 1, '--linux-width', width);
+
+const peer = readLines('linux-peer.jsonl.gz');
+replay(() => {}, 0, '--linux-peer', peer);
+replay(rows => rows.pop(), 1, '--linux-peer', peer);
+replay(rows => { rows[0].activePolicy = 'slots8'; }, 1, '--linux-peer', peer);
+replay(rows => {
+  const queued = rows.find(row => row.policy === 'peer16x8');
+  delete queued.replies[0].wait_us;
+}, 1, '--linux-peer', peer);
+replay(rows => {
+  const direct = rows.find(row => row.policy === 'dynamic16');
+  direct.replies[0].wait_us = 0;
+}, 1, '--linux-peer', peer);

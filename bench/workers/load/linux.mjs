@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { usesQueue } from './trace.mjs';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { checkClocks, container } from './limited.mjs';
@@ -23,7 +24,7 @@ export async function linuxTrial(row) {
     driver?.child.kill('SIGKILL');
   }, row.count * 5 * row.interval + 15_000);
   try {
-    driver = start('generator', generator, [String(row.count), String(row.interval)], 1);
+    driver = start('generator', generator, [String(row.count), String(row.interval), usesQueue(row.policy) ? 'queued' : 'direct'], 1);
     assert.equal((await service.lines.next()).value, 'ready');
     assert.equal((await driver.lines.next()).value, 'generator-ready');
     if (row.policy) {

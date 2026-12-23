@@ -14,6 +14,8 @@ export function validateTrial(row, jobs) {
     if (usesQueue(row.policy)) {
       assert.ok(Number.isSafeInteger(reply.wait_us) && reply.wait_us >= 0);
       assert.ok(reply.wait_us <= (reply.end - sent) * 1000 + 1);
+    } else {
+      assert.equal(reply.wait_us, undefined);
     }
     assert.ok(sent >= jobs[reply.id].scheduled && reply.end >= sent);
     if (i) assert.ok(reply.end >= row.replies[i - 1].end);

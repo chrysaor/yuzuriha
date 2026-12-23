@@ -47,12 +47,12 @@ async fn main() {
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
     let flag = std::env::args().nth(2);
     let cap = match flag.as_deref() {
-        Some("--slots16") if mode == "adaptive" => 16,
+        Some("--slots16" | "--dynamic16" | "--peer16x8") if mode == "adaptive" => 16,
         _ => 8,
     };
     let queue = match flag.as_deref() {
         Some("--queue4") => 4,
-        Some("--queue8" | "--peer8") => 8,
+        Some("--queue8" | "--peer8" | "--peer16x8") => 8,
         Some("--queue16") => 16,
         _ => 0,
     };
@@ -60,13 +60,12 @@ async fn main() {
     let policy = match flag.as_deref() {
         Some("--slots8" | "--slots16") if mode == "adaptive" => TenantPolicy::Fixed,
         None | Some("--guard" | "--fixed") => TenantPolicy::Fixed,
-        Some("--dynamic" | "--queue4" | "--queue8" | "--queue16" | "--peer8")
-            if mode == "adaptive" =>
-        {
-            TenantPolicy::Dynamic {
-                slow_after: Duration::from_millis(20),
-            }
-        }
+        Some(
+            "--dynamic" | "--dynamic16" | "--peer16x8" | "--queue4" | "--queue8" | "--queue16"
+            | "--peer8",
+        ) if mode == "adaptive" => TenantPolicy::Dynamic {
+            slow_after: Duration::from_millis(20),
+        },
         _ => panic!("unsupported policy"),
     };
     let guard = matches!(flag.as_deref(), Some("--guard" | "--fixed"));
@@ -78,7 +77,7 @@ async fn main() {
         routes: vec![cap],
     };
     let mut first = cfg.clone();
-    if flag.as_deref() == Some("--peer8") {
+    if matches!(flag.as_deref(), Some("--peer8" | "--peer16x8")) {
         first.queue = 0;
     }
     let first_queue = first.queue;
@@ -109,6 +108,10 @@ async fn main() {
         let Some(line) = line else { break };
         if line == "policy" && mode == "adaptive" {
             let active = match policy {
+                TenantPolicy::Dynamic { .. } if cap == 16 && queue == 8 && first_queue == 0 => {
+                    "peer16x8"
+                }
+                TenantPolicy::Dynamic { .. } if cap == 16 && queue == 0 => "dynamic16",
                 TenantPolicy::Dynamic { .. } if queue == 4 => "queue4",
                 TenantPolicy::Dynamic { .. } if queue == 8 && first_queue == 0 => "peer8",
                 TenantPolicy::Dynamic { .. } if queue == 8 => "queue8",
