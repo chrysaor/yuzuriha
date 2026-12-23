@@ -5,6 +5,9 @@ edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
 
+[features]
+isolate-probe = []
+
 [dependencies]
 deno_core = "=0.414.0"
 tokio = { version = "1.47", features = ["rt", "time"] }

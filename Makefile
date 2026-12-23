@@ -76,9 +76,10 @@ typescript-check:
 .PHONY: engine-check engine-security
 engine-check:
 	cargo fmt --manifest-path engine/Cargo.toml --check
-	cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets -- -D warnings
+	cargo clippy --locked --manifest-path engine/Cargo.toml --features isolate-probe --all-targets -- -D warnings
 	cargo test --locked --manifest-path engine/Cargo.toml -- --show-output
 	cargo test --locked --manifest-path engine/Cargo.toml --example vsock
+	cargo test --locked --manifest-path engine/Cargo.toml --features isolate-probe --test isolate_probe
 	cargo run --locked --manifest-path engine/Cargo.toml --example run
 	cargo run --locked --manifest-path engine/Cargo.toml --example lookup
 	cargo run --locked --manifest-path engine/Cargo.toml --example prepared
@@ -169,3 +170,7 @@ firecracker-warm:
 .PHONY: firecracker-compare
 firecracker-compare:
 	sh verification/firecracker.sh compare
+
+.PHONY: firecracker-isolates
+firecracker-isolates:
+	sh verification/firecracker.sh isolates

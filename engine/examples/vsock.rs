@@ -34,11 +34,41 @@ mod fixture {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "isolate-probe"))]
+fn measure(prefill: bool) -> std::io::Result<()> {
+    use std::io::Error;
+    use std::time::{Duration, Instant};
+    use yuzuriha_engine::isolate_probe::Batch;
+
+    let start = Instant::now();
+    let mut batch = Batch::new(prefill).map_err(Error::other)?;
+    let setup = start.elapsed();
+    let mut samples = Vec::with_capacity(16);
+    vsock_probe::guest(vsock_probe::Probe::Warm, |input| {
+        let (answer, creation) = batch
+            .turn(input, Instant::now() + Duration::from_secs(5))
+            .inspect_err(|e| eprintln!("isolate turn: {e}"))
+            .map_err(Error::other)?;
+        samples.push(creation);
+        Ok(answer)
+    })?;
+    // Keep console output outside every measured exchange.
+    println!("prefill={prefill} setup_us={}", setup.as_micros());
+    for (turn, creation) in samples.iter().enumerate() {
+        println!("slot={turn} runtime_us={}", creation.as_micros());
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn main() -> std::io::Result<()> {
     use fixture::Module;
     use vsock_probe::Probe;
     let (probe, module) = match std::env::args().nth(1).as_deref() {
+        #[cfg(feature = "isolate-probe")]
+        Some("demand") => return measure(false),
+        #[cfg(feature = "isolate-probe")]
+        Some("stock") => return measure(true),
         Some("guest") => (Probe::Double, Module::PerTurn(include_str!("double.ts"))),
         Some("warm") => (Probe::Warm, Module::PerTurn(include_str!("warm.ts"))),
         Some("prepared") => {

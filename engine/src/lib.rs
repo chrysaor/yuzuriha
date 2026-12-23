@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(feature = "isolate-probe")]
+pub mod isolate_probe;
 mod lookup;
 mod promises;
 mod watchdog;
@@ -249,6 +251,19 @@ struct HeapGuard {
     allocator: Option<fn() -> v8::UniqueRef<v8::Allocator>>,
 }
 
+fn ensure_owner() -> Result<(), Error> {
+    static OWNER: OnceLock<thread::ThreadId> = OnceLock::new();
+    let here = thread::current().id();
+    if *OWNER.get_or_init(|| {
+        JsRuntime::init_platform(None);
+        here
+    }) != here
+    {
+        return Err(Error::WrongOwner);
+    }
+    Ok(())
+}
+
 fn dispatch<M: Into<deno_core::ModuleCodeString> + Send>(
     trust: Trust,
     module: impl FnOnce() -> Result<M, Error>,
@@ -273,15 +288,7 @@ fn dispatch<M: Into<deno_core::ModuleCodeString> + Send>(
     if Instant::now() >= deadline {
         return Err(Error::Deadline);
     }
-    static OWNER: OnceLock<thread::ThreadId> = OnceLock::new();
-    let here = thread::current().id();
-    if *OWNER.get_or_init(|| {
-        JsRuntime::init_platform(None);
-        here
-    }) != here
-    {
-        return Err(Error::WrongOwner);
-    }
+    ensure_owner()?;
     thread::scope(|scope| {
         let (watchdog, guard) = watchdog::pair();
         let worker = thread::Builder::new()
@@ -354,6 +361,11 @@ async fn run(
     guard: watchdog::Guard,
     heap: Option<&HeapGuard>,
 ) -> Result<String, Error> {
+    let js = new_runtime(lookup.is_some(), heap)?;
+    invoke(js, module, input, lookup, deadline, guard).await
+}
+
+fn new_runtime(with_lookup: bool, heap: Option<&HeapGuard>) -> Result<JsRuntime, Error> {
     let filter = Extension {
         name: "yuzuriha_fixture",
         middleware_fn: Some(Box::new(|op| match op.name {
@@ -363,12 +375,9 @@ async fn run(
         ..Default::default()
     };
     let mut extensions = vec![filter];
-    if lookup.is_some() {
+    if with_lookup {
         extensions.push(lookup::lookup_bridge::init());
     }
-    // Declare the scope before the runtime so the isolate is disposed
-    // before restoring an outer turn's hook, even on cancellation.
-    let _promise_scope;
     let mut js = JsRuntime::try_new(RuntimeOptions {
         extensions,
         create_params: heap.map(|config| {
@@ -393,6 +402,21 @@ async fn run(
             current.saturating_add(TEARDOWN_BYTES)
         });
     }
+    Ok(js)
+}
+
+async fn invoke(
+    runtime: JsRuntime,
+    module: deno_core::ModuleCodeString,
+    input: &str,
+    lookup: Option<Lookup>,
+    deadline: Instant,
+    guard: watchdog::Guard,
+) -> Result<String, Error> {
+    // Declare the scope before the runtime so the isolate is disposed
+    // before restoring an outer turn's hook, even on cancellation.
+    let _promise_scope;
+    let mut js = runtime;
     if let Some(lookup) = lookup {
         js.op_state().borrow_mut().put(lookup);
     }

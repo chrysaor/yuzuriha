@@ -4,7 +4,7 @@ set -eu
 mode=${1:-smoke}
 case "$mode" in
     smoke) guest_mib=128; container_mem=256m ;;
-    v8|warm|compare) guest_mib=512; container_mem=768m ;;
+    v8|warm|compare|isolates) guest_mib=512; container_mem=768m ;;
     *) exit 2 ;;
 esac
 docker_fc() {
@@ -17,6 +17,14 @@ check_guest() {
         { sub(/\r$/, "") }
         /^YUZURIHA_GUEST_READY$/ { ready = 1 }
         ready && !shutdown && /^prepare_us=[0-9]+$/ { prepared++ }
+        ready && !shutdown && /^prefill=(true|false) setup_us=[0-9]+$/ {
+            if ($1 != (guest == "stock" ? "prefill=true" : "prefill=false")) invalid = 1
+            setup++
+        }
+        ready && !shutdown && /^slot=[0-9]+ runtime_us=[0-9]+$/ {
+            if ($1 != "slot=" (slots + 0)) invalid = 1
+            slots++
+        }
         ready && /reboot: Power down$/ { shutdown = 1 }
         shutdown && /Firecracker exiting successfully[.] exit_code=0$/ { ok = 1 }
         ok && /^launch_to_accept_us=[0-9]+$/ { launch++ }
@@ -27,7 +35,12 @@ check_guest() {
         ok && /^YUZURIHA_WARM_OK$/ && launch == 1 && turns == 16 { warm = 1 }
         ok && (mode != "warm" || warm) && /^YUZURIHA_V8_DOUBLE_OK$/ { doubled = 1 }
         ok && (mode == "smoke" || doubled) && /^YUZURIHA_VSOCK_OK$/ { exchanged = 1 }
-        END { exit !(exchanged && !invalid && prepared + 0 == (guest == "prepared")) }
+        END {
+            if (guest == "stock" || guest == "demand") {
+                if (setup != 1 || slots != 16) invalid = 1
+            } else if (setup || slots) invalid = 1
+            exit !(exchanged && !invalid && prepared + 0 == (guest == "prepared"))
+        }
     '
 }
 
@@ -81,10 +94,14 @@ if [ "$mode" != smoke ]; then
             CARGO_PROFILE_DEV_DEBUG=0 cargo rustc --locked --target "$target" --target-dir build \
             --manifest-path ../../engine/Cargo.toml --example vsock "$@" -- -C strip=symbols -C link-arg="$PWD/libgcc.a"
     }
-    build_guest
-    cp "build/$target/debug/examples/vsock" "$work/guest-dev"
-    if [ "$mode" = compare ]; then
-        build_guest --release
+    if [ "$mode" != isolates ]; then
+        build_guest
+        cp "build/$target/debug/examples/vsock" "$work/guest-dev"
+    fi
+    if [ "$mode" = isolates ] || [ "$mode" = compare ]; then
+        set -- --release
+        if [ "$mode" = isolates ]; then set -- "$@" --features isolate-probe; fi
+        build_guest "$@"
         cp "build/$target/release/examples/vsock" "$work/guest-release"
     fi
 else
@@ -121,6 +138,9 @@ JSON
 if [ "$mode" = compare ]; then
     mode=warm
     set -- A B C B C A C A B
+elif [ "$mode" = isolates ]; then
+    mode=warm
+    set -- demand stock stock demand demand stock
 else
     set -- "$mode"
 fi
@@ -130,6 +150,7 @@ for arm do
         smoke|v8) binary=dev; guest_arg=guest ;;
         warm|A) binary=dev; guest_arg=warm ;;
         B) binary=release; guest_arg=warm ;;
+        demand|stock) binary=release; guest_arg=$arm ;;
         C) binary=release; guest_arg=prepared ;;
     esac
     echo "arm=$arm binary=$binary fixture=$guest_arg"

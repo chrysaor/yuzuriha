@@ -388,3 +388,70 @@ is retained separately. A malformed shell condition prevented validation
 of container exit and OOM status on all nine boots. The table includes only
 the complete batch after correcting that check. No individual boot was
 rerun within either batch.
+
+### Single-use runtime creation
+
+Run `make firecracker-isolates` after the same ARM64 setup, with the dedicated
+profile stopped and builds idle. The [experiment](../engine/src/isolate_probe.rs)
+requires the unpublished engine's `isolate-probe` feature. It only runs
+the embedded [marker fixture](../engine/examples/warm.ts). The protocol
+cannot select source code, a tool grant or a different trust domain.
+
+Both arms prepare TypeScript once and initialize the V8 platform before
+connecting. Each runtime stays on a dedicated thread and receives at most
+one input. The synchronous owner waits for a checked result and joins the
+thread before replying. An error retires the batch. Dropping it disconnects
+and joins workers that never received input. The existing promise limit,
+five-second invocation deadline and 30-second container watchdog remain
+in force. The external watchdog covers setup and teardown as well.
+
+- **Demand (A)** builds one runtime after receiving each request.
+- **Stock (B)** builds four runtimes serially before connecting. Requests
+  4, 8 and 12 (zero-based) each pay for a full synchronous refill. Nothing
+  is replenished in the background. No used isolate returns to the pool.
+
+The guest records `runtime_us` around the runtime factory, including extension
+configuration and `JsRuntime::try_new`. That includes V8 isolate creation
+and Deno initialization. It excludes thread and Tokio setup, module loading,
+invocation and teardown. The value belongs to the slot consumed by that turn,
+which may have been built earlier. Do not subtract it from the same row's
+host exchange time. Guest `setup_us` includes initial stock and is already
+inside host launch-to-accept time. Samples are printed after the last ACK.
+
+The [comparison plan](https://github.com/chrysaor/yuzuriha/issues/56) uses
+AB, BA and AB with 16 verified exchanges per boot. Compare boot medians
+over turns 1–15, including all refills. The count below 10 ms uses every
+exchange, including turn zero. Build time, VM startup and shutdown are
+outside the exchange timer.
+
+#### Single-use results, 2026-12-24 KST
+
+The [96 raw samples](../bench/results/firecracker/isolates.csv) came from
+six fresh Firecracker 1.19.0 VMs on an M3 Max running macOS 26.6.2 and
+Colima 0.10.3 (VZ, 4 CPUs, 4 GiB). Each ARM64 Linux 6.1.155 guest had one
+vCPU and 512 MiB in a 768 MiB, one-CPU container with networking disabled.
+Rust 1.100.0 built both sides in release mode. There were no external
+calls, tools, overlapping requests or other tenants in the fixture.
+
+Times are in milliseconds. Runtime and exchange columns show medians over
+turns 1–15. Launch includes setup. All 16 replies per boot were correct.
+
+| Boot | Arm | Launch | Guest setup | Turn 0 | Runtime | Exchange | Below 10 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Demand | 2875.31 | 205.49 | 1330.43 | 41.23 | 48.98 | 0/16 |
+| 2 | Stock | 3821.46 | 1497.84 | 110.59 | 42.54 | 4.31 | 11/16 |
+| 3 | Stock | 3763.34 | 1420.55 | 113.83 | 44.48 | 4.54 | 11/16 |
+| 4 | Demand | 2678.34 | 220.33 | 1324.74 | 50.65 | 58.37 | 0/16 |
+| 5 | Demand | 2730.48 | 199.27 | 1131.87 | 47.37 | 57.43 | 0/16 |
+| 6 | Stock | 4154.97 | 1505.56 | 111.64 | 47.01 | 4.62 | 11/16 |
+
+The median of the three exchange medians fell from 57.43 to 4.54 ms.
+The cost moved into startup and refills. Only 33 of 48 stock exchanges
+finished below 10 ms. The nine refills took 173.68–220.09 ms (median
+198.36 ms). Across all 45 post-first exchanges per arm, mean latency
+went from 55.80 to 43.07 ms while nearest-rank p95 rose from 77.04 to
+199.49 ms. Synchronous refills are a poor fit for a 10 ms latency budget.
+
+These are observations from three short sessions per arm on nested
+virtualization. They do not qualify a sustained rate, an availability
+guarantee or a production security boundary. Keep the default unchanged.
