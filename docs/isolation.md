@@ -1,0 +1,151 @@
+# Host-selected isolation
+
+Design and validation plan for [#49](https://github.com/chrysaor/yuzuriha/issues/49).
+The published Rust pool keeps its current API and dependency graph. Only
+cooperative tasks belong in it directly. The separate engine accepts reviewed
+fixtures. **Reject untrusted execution before compilation** until independent
+[qualification](https://github.com/chrysaor/yuzuriha/issues/23) and explicit
+approval for the exact deployment. No profile below has that approval.
+
+## What must remain separate?
+
+Assume a caller can forge tenant hints, submit expensive inputs and race
+cancellation. For future hostile workloads, assume the guest and its reports
+can be compromised. Protect other tenants' data, broker authority and capacity.
+Trust the authenticator, registry, broker, deployment controller and host
+verifier. A compromised host or control plane invalidates their evidence.
+Shared hardware timing channels and upstream availability remain risks.
+
+| Boundary | Protects against | Residual exposure and cost | Yuzuriha support | Qualified for hostile code |
+| --- | --- | --- | --- | --- |
+| Logical admission | Excess concurrent calls on configured routes | Shared memory and executor, small accounting cost | Published Rust pool | No |
+| Fresh V8 isolate | Accidental reuse of JS globals and heap state | Shared native process, isolate startup and heap | Reviewed experiment | No |
+| Constrained OS process | Direct address-space sharing and process crashes | Shared kernel, inherited handles, IPC and process memory | Linux limit tests only | No |
+| [gVisor](https://gvisor.dev/docs/architecture_guide/security/) | Direct exposure to much of the host syscall interface | Sandbox and host bugs, syscall compatibility and overhead | Proposed | No |
+| Firecracker microVM | Sharing a guest kernel across domains when each has its own VM | KVM, VMM and host exposure, boot and guest RAM | Proposed | No |
+| Dedicated node | Co-residency with other customer domains on that node | Shared management plane and network, idle capacity | Proposed placement constraint | No |
+
+Compose constraints explicitly. A dedicated node can still require a microVM.
+A sandbox cannot substitute for a required guest kernel. Every backend still
+needs bounded admission and a broker that authorizes each operation.
+
+## Optional host adapter
+
+Rust sketch for a separate host package. Only trusted startup code constructs
+the registry and backend handles. The authentication layer mints opaque
+principals. The caller supplies a bounded payload, never a pool handle.
+
+```rust,ignore
+enum Backend { Cooperative, FreshV8, Process, GVisor, KataFirecracker, Firecracker }
+struct Policy { required: Controls, backend: Backend }
+struct Registry {
+    defaults: Policy,
+    tenants: Map<Principal, (TenantId, DomainId, AdditionalControls, Option<Backend>)>,
+    epoch: Epoch,
+}
+enum Denied {
+    UnknownPrincipal, UntrustedDisabled, Unsupported, Unqualified,
+    MissingEvidence, StaleEvidence, Mismatch, Revoked, Expired, Overloaded,
+}
+trait HostDispatch {
+    fn try_dispatch(&self, who: &AuthenticatedPrincipal, job: BoundedJob,
+                    deadline: Instant) -> Result<PendingTurn, Denied>;
+}
+```
+
+1. Resolve the principal in a bounded registry. Unknown identities get no
+   default tenant. Resolve code digest, trust class and permitted operations
+   from the host catalog. Reject untrusted code even if a VM is available.
+2. Union mandatory host, workload and tenant controls. Pick the configured
+   tenant backend or the host default when no override exists. Require that
+   exact backend to satisfy every control and the approved deployment tuple.
+   Reject conflicts. For example, if the default is fresh V8 and tenant B
+   requires a guest kernel, B needs an explicit VM mapping. Removing it
+   denies B while tenant A can continue on fresh V8.
+3. Reserve bounded tenant and global work, input and reply bytes synchronously.
+   Return an owning future. Dropping it before first poll releases all
+   reservations. Bound provisioning separately and use one absolute deadline
+   through queueing, launch, verification, execution and delivery. Perform
+   I/O, callbacks, wakeups and awaits outside scheduler locks.
+4. Require an authenticated host observer to bind a fresh challenge to the
+   domain, policy epoch, backend, node boot ID, instance ID, worker generation,
+   image and runtime digests, effective resource and network controls, and
+   expiry. Check against the approved manifest and the actual dispatch
+   channel. A guest assertion, label or requested runtime alone is insufficient.
+   Reject absent, replayed, expired or inconsistent evidence before sending
+   code, data or grants. Never queue a fallback to a weaker backend.
+5. Serialize dispatch commitment and revocation at the host gateway. Consume
+   the one-use challenge and recheck deadline, evidence lease, generation
+   and current policy in that transition. Fence old channels on restart.
+   Revalidate at each broker call and completion. Return generic denials
+   externally and count typed causes internally without recording payloads.
+
+## Revocation and reuse
+
+Key workers, connection pools, TLS tickets and caches by tenant, trust domain,
+epoch and backend instance generation. Include destination, credential version
+and TLS policy for connections. Disable cross-key HTTP/2 coalescing and session
+resumption. Keep secrets in the broker. Bind each one-use grant to the key,
+turn, operation, object and deadline. Never share mutable heaps, backing stores,
+writable disks or post-secret snapshots. Keep fresh isolates until
+[#29](https://github.com/chrysaor/yuzuriha/issues/29) clears reuse.
+
+On policy change, close admission for the old epoch, revoke grants, reject
+queued turns and cancel running work. Drain connections, discard tickets,
+destroy old instances and erase private scratch storage. Require new evidence
+before reopening. Drop releases caller reservations once. Transfer any live
+external work to a bounded supervisor until joined or killed, keeping its
+physical quota charged. Quarantine on failed teardown. Discard late replies
+without releasing a successor's permits. Never replay an uncertain write.
+
+## Deployment candidates
+
+- **Kubernetes with Kata and Firecracker.** Prefer this trial where operators
+  already manage Kubernetes. Pin a [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/)
+  and [Kata Firecracker handler](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/how-to-use-kata-containers-with-firecracker.md).
+  Restrict changes with RBAC and admission checks. Use one domain per pod VM,
+  protected node labels, taints and verified KVM nodes. Reserve pod overhead.
+  Deny privileged pods, host namespaces, host mounts and service account
+  tokens. Correlate pod UID and CRI sandbox with the actual VMM process,
+  guest image and cgroup on the node. Reject a handler pointing to another
+  hypervisor. Require an enforcing [network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/),
+  default-deny ingress and egress, and host filtering for node and metadata
+  access. Probe enforcement before admitting traffic. Permit only the broker.
+- **Standalone Firecracker.** Prefer this trial for a fixed Linux fleet with
+  a trusted lifecycle supervisor. Follow the [production host guidance](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md).
+  Verify KVM, pinned kernel and rootfs, jailer identity, seccomp, cgroup
+  limits, private API socket and per-VM network namespace. Filter TAP traffic
+  on the host and allow only authenticated broker traffic. The operator owns
+  scheduling, patching, orphan cleanup and replacement after crashes.
+
+For either trial, start with synthetic fixtures on isolated nodes. On drift,
+failed probes or budget violations, stop dispatch and drain as above. Restore
+only a previously approved manifest that still satisfies current requirements,
+repeat probes and issue fresh leases. Otherwise keep the affected route closed.
+
+## Acceptance tests for a future adapter
+
+Use explicit barriers at admission, dispatch commitment and completion.
+Collect broker invocation counts, denial kinds, instance identities and final
+quota balances from trusted observers.
+
+| Inject | Required observation |
+| --- | --- |
+| Forge B's tenant or backend in A's input, then submit an unknown principal | A retains A's policy. Unknown caller gets no reservation. |
+| Replay a lease after restart, omit evidence, change the handler, expire a lease while queued | Distinct internal denial, zero guest payloads and broker calls. |
+| Revoke just before commitment and just after it | First sends nothing. Second drains, rejects late grants and discards stale replies. |
+| Drop unpolled, cancel during boot, stall teardown, exhaust memory or lose the VM | Bounded counts, no downgrade, no new physical slot until cleanup. |
+| Alternate A and B with identical object IDs and origins | No shared marker, ticket, connection, secret or accepted foreign grant. |
+| Repeat [#47](https://github.com/chrysaor/yuzuriha/issues/47) stream saturation and [#48](https://github.com/chrysaor/yuzuriha/issues/48) eviction, settings and disconnect tests across epochs | Healthy peers progress within budget. No stale stream reuse or duplicate write. |
+| Remove network enforcement or place another domain on a dedicated node | Failed preflight closes the route before user traffic. |
+
+Follow [#31](https://github.com/chrysaor/yuzuriha/issues/31) separately for
+each deployment. Pre-register correctness, resource and latency budgets.
+Record hardware, host and guest revisions, policy digest, CPU quota, memory,
+tenant mix and queue limits. Randomize repeated matched trials with an isolated
+generator. Separate cold request-to-verified-ready and first-reply time from
+warm throughput. Measure idle and peak host memory per domain including the
+VMM, guest allocation and safe density. Report successful replies/s, p50/p95/p99,
+rejections, timeouts and recovery under slow tools, stalls and restarts.
+Publish failures, raw trials and uncertainty. A fast run cannot waive a failed
+security check.

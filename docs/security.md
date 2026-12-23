@@ -33,6 +33,9 @@ show when callers must release idle work.
 
 ## Future script hosts
 
+See the [host-selected isolation design](isolation.md) for proposed tenant
+policies, backend verification and deployment tests.
+
 The core has no JavaScript engine. A V8 isolate has its own heap.
 The V8 sandbox operates within a process. Keep shared workers limited to
 trusted scripts. Before accepting untrusted code, require separate OS-sandboxed
