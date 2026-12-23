@@ -142,6 +142,32 @@ with `cargo run --example cancel` to see a waiting peer take over after a
 stalled read. See [sizing a process](https://github.com/chrysaor/yuzuriha/blob/main/docs/design.md#sizing-a-single-process)
 for a worked memory and deadline budget.
 
+### Let workers pull requests from a queue
+
+Run [the worker queue example](https://github.com/chrysaor/yuzuriha/blob/main/examples/worker_queue.rs)
+with `cargo run --example worker_queue`. For one tenant and dependency,
+eight workers share a lane and pull from an eight-entry Tokio channel.
+If 20 callers arrive before any work finishes, up to eight jobs run,
+eight wait in the channel and four callers wait for space. A caller
+keeps the same deadline through enqueue, execution and reply.
+
+An HTTP handler can await `request` and return its result on the original
+connection. Yuzuriha returns Rust errors. The host chooses any HTTP
+status, including 503 for temporary overload. Bound incoming callers
+and payload sizes too. A full channel moves waiting to the sender.
+
+Dropping the request cancels the local wait. Workers skip abandoned
+entries when dequeuing and stop polling a read if its caller leaves.
+Close all senders and join the workers to drain. Process exit loses
+queued jobs. A remote write might already have committed, so this
+example never retries. For multi-tenant fairness, use the shared
+`AdaptivePool` above. A single FIFO can be monopolized by one tenant.
+
+For clients that can poll, the [queue host example](https://github.com/chrysaor/yuzuriha/tree/main/bench/queue)
+offers both `Delivery::Wait` and `Delivery::Accepted` (202 with a job ID).
+Both work in memory. Enable the example's optional `sqlite` feature to
+retain accepted jobs across restarts. The library has no database dependency.
+
 ## Operating contract
 
 - **Authenticate first.** Resolve indices from trusted policy. Bound payload bytes separately and restrict access to snapshots.

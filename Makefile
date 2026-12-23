@@ -1,12 +1,20 @@
 .PHONY: verify fmt clippy test doc shift loopback
 
-verify: fmt clippy test doc shift scheduler-smoke typescript-check
+verify: fmt clippy test doc shift scheduler-smoke typescript-check queue-check
 	node bench/workers/load/check.mjs
 	gzip -dc bench/workers/load/paired.jsonl.gz | node bench/workers/load/report.mjs --paired > /dev/null
 	gzip -dc bench/workers/load/limited.jsonl.gz | node bench/workers/load/report.mjs --limited > /dev/null
 	gzip -dc bench/workers/load/limited-policy.jsonl.gz | node bench/workers/load/report.mjs --limited-policy > /dev/null
 	gzip -dc bench/workers/load/limited-queue.jsonl.gz | node bench/workers/load/report.mjs --limited-queue > /dev/null
 	gzip -dc bench/workers/load/limited-headroom.jsonl.gz | node bench/workers/load/report.mjs --limited-headroom > /dev/null
+
+.PHONY: queue-check
+queue-check:
+	cargo run --locked --example worker_queue
+	cargo fmt --manifest-path bench/queue/Cargo.toml --check
+	cargo clippy --locked --manifest-path bench/queue/Cargo.toml --all-targets --all-features -- -D warnings
+	cargo test --locked --manifest-path bench/queue/Cargo.toml
+	cargo test --locked --manifest-path bench/queue/Cargo.toml --features sqlite
 
 fmt:
 	cargo fmt --all --check
@@ -51,6 +59,7 @@ consumer:
 
 .PHONY: security
 security:
+	cargo deny --locked --manifest-path bench/queue/Cargo.toml --config deny.toml check
 	cargo deny --locked check
 	cargo deny --locked --manifest-path bench/Cargo.toml --config deny.toml check
 	cargo deny --locked --manifest-path typescript/Cargo.toml --config deny.toml check

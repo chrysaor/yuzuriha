@@ -1,0 +1,17 @@
+[package]
+name = "yuzuriha-queue-host"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[features]
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+rusqlite = { version = "0.44", default-features = false, optional = true, features = ["bundled"] }
+tokio = { version = "1.47", features = ["macros", "rt", "sync", "time"] }
+yuzuriha = { path = "../.." }
+
+[dev-dependencies]
+tokio = { version = "1.47", features = ["test-util"] }
