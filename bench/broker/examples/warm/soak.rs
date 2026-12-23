@@ -59,11 +59,59 @@ fn due(id: usize) -> Duration {
 struct Completed {
     id: usize,
     end: Duration,
-    result: Result<bool, Failure<()>>,
+    result: Result<(bool, Option<Duration>), Failure<()>>,
+}
+
+// Fixed 100 us buckets up to two seconds, plus an overflow bin.
+#[derive(Default)]
+struct Delay {
+    counts: Vec<u32>,
+    samples: u32,
+}
+
+impl Delay {
+    const OVERFLOW: usize = 20_001;
+
+    fn push(&mut self, elapsed: Duration) {
+        if self.counts.is_empty() {
+            self.counts.resize(Self::OVERFLOW + 1, 0);
+        }
+        let bucket = elapsed
+            .as_nanos()
+            .div_ceil(100_000)
+            .min(Self::OVERFLOW as u128);
+        self.counts[bucket as usize] += 1;
+        self.samples += 1;
+    }
+
+    fn percentile(&self, percent: u64) -> usize {
+        let rank = (u64::from(self.samples) * percent).div_ceil(100);
+        let mut total = 0;
+        for (i, &count) in self.counts.iter().enumerate() {
+            total += u64::from(count);
+            if total >= rank {
+                return i * 100;
+            }
+        }
+        0
+    }
+
+    fn report(&self, name: &str) {
+        println!(
+            "delay,{name},{},{},{},{},{}",
+            self.samples,
+            self.percentile(50),
+            self.percentile(95),
+            self.percentile(99),
+            self.counts.last().copied().unwrap_or_default()
+        );
+    }
 }
 
 #[derive(Default)]
 struct Stats {
+    queued: Delay,
+    collected: Delay,
     offered: usize,
     ok: usize,
     // Scheduled arrivals, first five seconds and remainder.
@@ -94,11 +142,11 @@ impl Stats {
     }
 }
 
-fn record(row: Completed, stats: &mut [Stats], seconds: &mut [usize]) {
+fn record(row: Completed, collected: Duration, stats: &mut [Stats], seconds: &mut [usize]) {
     let (tenant, _) = profile(row.id, stats.len());
     let latency = row.end - due(row.id);
     if tenant == 0
-        && row.result == Ok(true)
+        && matches!(row.result, Ok((true, _)))
         && latency < LIMIT
         && let Some(second) = (row.end.as_secs() as usize)
             .checked_sub(WARM)
@@ -110,15 +158,23 @@ fn record(row: Completed, stats: &mut [Stats], seconds: &mut [usize]) {
         return;
     }
     let s = &mut stats[tenant];
+    if tenant == 0 {
+        s.collected.push(collected - row.end);
+    }
     if latency >= LIMIT || matches!(row.result, Err(Failure::Deadline)) {
         s.expired += 1;
     } else {
         match row.result {
-            Ok(true) => {
+            Ok((true, wait)) => {
+                if tenant == 0
+                    && let Some(elapsed) = wait
+                {
+                    s.queued.push(elapsed);
+                }
                 s.ok += 1;
                 s.histogram[latency.as_millis() as usize] += 1;
             }
-            Ok(false) => s.unavailable += 1,
+            Ok((false, _)) => s.unavailable += 1,
             Err(_) => s.failed += 1,
         }
     }
@@ -160,6 +216,7 @@ pub async fn run<F, Fut>(
     seconds: usize,
     tls: Option<bool>,
     prime: bool,
+    drain: bool,
     verify: F,
 ) where
     F: Fn(usize, u32, Instant) -> Fut + Clone + Send + 'static,
@@ -197,10 +254,23 @@ pub async fn run<F, Fut>(
     for id in 0..(WARM + seconds) * RATE {
         let at = start + due(id);
         if Instant::now() < at {
-            sleep_until(at).await;
+            let timer = sleep_until(at);
+            tokio::pin!(timer);
+            while drain && !jobs.is_empty() && Instant::now() < at {
+                tokio::select! {
+                    biased;
+                    _ = &mut timer => break,
+                    Some(done) = jobs.join_next() => {
+                        record(done.unwrap(), start.elapsed(), &mut stats, bins);
+                    }
+                }
+            }
+            if Instant::now() < at {
+                timer.await;
+            }
         }
         while let Some(done) = jobs.try_join_next() {
-            record(done.unwrap(), &mut stats, bins);
+            record(done.unwrap(), start.elapsed(), &mut stats, bins);
         }
         if id >= RATE * WARM {
             let offset = id - RATE * WARM;
@@ -225,12 +295,12 @@ pub async fn run<F, Fut>(
         let deadline = at + LIMIT;
         let client = client.clone();
         let check = verify.clone();
-        match pool.try_start(tenant, 0, deadline, move || async move {
+        match pool.try_start_with_wait(tenant, 0, deadline, move |wait| async move {
             let (status, body) = client.get(id, ms).await?;
             if ms == 0 {
                 assert_eq!(status, 503);
                 assert!(body.is_empty());
-                return Ok(false);
+                return Ok((false, wait));
             }
             assert_eq!(status, 200);
             let mut expected = [0; 256];
@@ -242,7 +312,7 @@ pub async fn run<F, Fut>(
                 deadline,
             )
             .await?;
-            Ok(true)
+            Ok((true, wait))
         }) {
             Ok(call) => {
                 jobs.spawn(async move {
@@ -262,7 +332,7 @@ pub async fn run<F, Fut>(
     sleep_until(start + Duration::from_secs((WARM + seconds) as u64)).await;
     sample(&probes, seconds, lag);
     while let Some(done) = jobs.join_next().await {
-        record(done.unwrap(), &mut stats, bins);
+        record(done.unwrap(), start.elapsed(), &mut stats, bins);
     }
     server.abort();
     let snapshot = pool.snapshot();
@@ -296,6 +366,8 @@ pub async fn run<F, Fut>(
     }
     if tls.is_some() {
         let healthy = &stats[0];
+        healthy.queued.report("queue");
+        healthy.collected.report("collect");
         let early = healthy.job_cap[0] + healthy.queue_full[0];
         println!("rejections,{early},{}", healthy.rejected() - early);
         println!(
@@ -355,8 +427,9 @@ mod tests {
                 Completed {
                     id,
                     end: due(id + 2),
-                    result: Ok(true),
+                    result: Ok((true, Some(Duration::from_micros(150)))),
                 },
+                due(id + 2) + Duration::from_millis(3),
                 &mut stats,
                 &mut bins,
             );
@@ -364,5 +437,23 @@ mod tests {
         assert_eq!(bins.iter().sum::<usize>(), 1);
         assert_eq!(stats[0].ok, 1);
         assert_eq!(stats[0].p99(), 1);
+        assert_eq!(stats[0].queued.samples, 1);
+        assert_eq!(stats[0].queued.percentile(95), 200);
+        assert_eq!(stats[0].collected.samples, 1);
+        assert_eq!(stats[0].collected.percentile(99), 3000);
+    }
+
+    #[test]
+    fn delay_ranks_include_zero_and_bound_overflow() {
+        let mut delay = Delay::default();
+        assert_eq!(delay.percentile(99), 0);
+        for i in 0..100 {
+            delay.push(Duration::from_micros(i * 100));
+        }
+        assert_eq!(delay.percentile(50), 4900);
+        assert_eq!(delay.percentile(95), 9400);
+        assert_eq!(delay.percentile(99), 9800);
+        delay.push(Duration::from_secs(10));
+        assert_eq!(delay.percentile(100), 2_000_100);
     }
 }

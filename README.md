@@ -132,6 +132,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+Use `AdaptivePool::try_start_with_wait` to measure queue time. The operation
+receives `None` for immediate admission or `Some(duration)` for time from
+enqueue to slot reservation. This excludes time waiting for the executor
+after reservation. Calls that never start produce no sample.
+
 The second upstream accepts three calls across the pool and two per tenant.
 Every grant must fit the pool, tenant, upstream and tenant/upstream limits.
 Tenants below base get priority. Weights divide surplus capacity. A blocked

@@ -149,12 +149,14 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap();
     let limit = match mode.as_str() {
         "cold" => 1,
-        "warm" | "soak" | "soak-wait" | "http" | "https" | "https-prime" => TURNS,
-        _ => panic!("expected cold, warm, soak, soak-wait, http, https or https-prime"),
+        "warm" | "soak" | "soak-wait" | "http" | "https" | "https-prime" | "https-drain" => TURNS,
+        _ => {
+            panic!("expected cold, warm, soak, soak-wait, http, https, https-prime or https-drain")
+        }
     };
     let tls = match mode.as_str() {
         "http" => Some(false),
-        "https" | "https-prime" => Some(true),
+        "https" | "https-prime" | "https-drain" => Some(true),
         _ => None,
     };
     let rounds = if tls.is_some() {
@@ -217,6 +219,7 @@ fn main() {
             seconds,
             tls,
             mode == "https-prime",
+            mode == "https-drain",
             verify,
         ));
     } else {

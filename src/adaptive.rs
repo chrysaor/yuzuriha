@@ -97,7 +97,8 @@ struct Waiting {
     id: u64,
     upstream: usize,
     deadline: Instant,
-    wake: oneshot::Sender<()>,
+    enqueued: Instant,
+    wake: oneshot::Sender<Duration>,
 }
 
 struct Account {
@@ -277,18 +278,39 @@ impl AdaptivePool {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
+        self.try_start_with_wait(tenant, upstream, deadline, move |_| operation())
+    }
+
+    /// Like [`Self::try_start`], passing queue residence to the operation.
+    ///
+    /// A direct grant receives `None`. A queued grant receives `Some(elapsed)`
+    /// from enqueue to reservation, even if the clock did not advance.
+    /// This excludes lock acquisition before admission and executor delay
+    /// after promotion. Calls that never start do not invoke the operation.
+    pub fn try_start_with_wait<F, Fut, T, E>(
+        &self,
+        tenant: usize,
+        upstream: usize,
+        deadline: Instant,
+        operation: F,
+    ) -> Result<impl Future<Output = Result<T, Failure<E>>> + use<F, Fut, T, E>, AdmissionError>
+    where
+        F: FnOnce(Option<Duration>) -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
         let (ticket, receiver) = self.admit(tenant, upstream, deadline)?;
         Ok(async move {
             let _ticket = ticket;
             let work = async move {
-                if let Some(ready) = receiver {
-                    ready.await.map_err(|_| Failure::Deadline)?;
-                }
+                let wait = match receiver {
+                    Some(ready) => Some(ready.await.map_err(|_| Failure::Deadline)?),
+                    None => None,
+                };
                 // timeout_at can poll an immediately ready future after the deadline.
                 if Instant::now() >= deadline {
                     return Err(Failure::Deadline);
                 }
-                operation().await.map_err(Failure::Upstream)
+                operation(wait).await.map_err(Failure::Upstream)
             };
             match timeout_at(deadline, work).await {
                 Ok(value) if Instant::now() < deadline => value,
@@ -302,7 +324,7 @@ impl AdaptivePool {
         tenant: usize,
         upstream: usize,
         deadline: Instant,
-    ) -> Result<(Ticket, Option<oneshot::Receiver<()>>), AdmissionError> {
+    ) -> Result<(Ticket, Option<oneshot::Receiver<Duration>>), AdmissionError> {
         let mut s = self.0.lock().unwrap();
         let now = Instant::now();
         if deadline <= now {
@@ -340,6 +362,7 @@ impl AdaptivePool {
             id,
             upstream,
             deadline,
+            enqueued: now,
             wake,
         });
         s.waiting += 1;
@@ -416,7 +439,7 @@ impl State {
         best
     }
 
-    fn dispatch(&mut self) -> Vec<oneshot::Sender<()>> {
+    fn dispatch(&mut self) -> Vec<(oneshot::Sender<Duration>, Duration)> {
         let mut notifications = Vec::new();
         while self.waiting > 0 && self.active < self.limit {
             let now = Instant::now();
@@ -428,7 +451,7 @@ impl State {
             self.reserve(t, job.upstream, now);
             self.cursor = (t + 1) % self.tenants.len();
             self.promoted.insert(job.id, now);
-            notifications.push(job.wake);
+            notifications.push((job.wake, now - job.enqueued));
         }
         notifications
     }
@@ -467,10 +490,10 @@ impl Drop for Ticket {
         s.tenants[t].by_route[u] -= 1;
         let notifications = s.dispatch();
         drop(s);
-        for wake in notifications {
+        for (wake, wait) in notifications {
             // The receiver may have gone away after promotion. Its own ticket
             // then releases the reserved slot, even when never polled again.
-            let _ = wake.send(());
+            let _ = wake.send(wait);
         }
     }
 }
@@ -496,6 +519,50 @@ mod tests {
             }],
         )
         .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queue_wait_ends_at_promotion_even_before_first_poll() {
+        let p = pool();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let first = p
+            .try_start_with_wait(0, 0, deadline, |wait| ready(Ok::<_, ()>(wait)))
+            .unwrap();
+        let next = p
+            .try_start_with_wait(0, 0, deadline, |wait| {
+                assert_eq!(p.snapshot().active, 1);
+                ready(Ok::<_, ()>(wait))
+            })
+            .unwrap();
+        tokio::time::advance(Duration::from_millis(7)).await;
+        assert_eq!(first.await, Ok(None));
+        tokio::time::advance(Duration::from_millis(11)).await;
+        assert_eq!(next.await, Ok(Some(Duration::from_millis(7))));
+        drained(&p);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn completion_releases_the_slot_before_collection() {
+        let p = pool();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let call = p
+            .try_start(0, 0, deadline, || ready(Ok::<_, ()>(())))
+            .unwrap();
+        let mut jobs = tokio::task::JoinSet::new();
+        let (tx, rx) = oneshot::channel();
+        jobs.spawn(async move {
+            call.await.unwrap();
+            tx.send(()).unwrap();
+        });
+        rx.await.unwrap();
+        assert_eq!(jobs.len(), 1);
+        drained(&p);
+        let next = p
+            .try_start_with_wait(0, 0, deadline, |wait| ready(Ok::<_, ()>(wait)))
+            .unwrap();
+        assert_eq!(next.await, Ok(None));
+        jobs.join_next().await.unwrap().unwrap();
+        drained(&p);
     }
 
     fn drained(p: &AdaptivePool) {
@@ -563,7 +630,7 @@ mod tests {
                     rx.await.unwrap();
                     assert_eq!(p.snapshot().queued, [1]);
                     drop(target);
-                    assert!(delayed.send(()).is_err());
+                    assert!(delayed.send(Duration::ZERO).is_err());
                 }
                 Notified | Running => {
                     drop(first);

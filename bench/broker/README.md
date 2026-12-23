@@ -361,3 +361,32 @@ The library does not open connections.
   and remainder, then scheduler QueueFull counts for the same windows.
   The driver checks its cap first. A cap hit skips scheduler admission.
   Each rejection counts once and excludes warmup.
+
+### Queue residence and completion collection
+
+Run `profile-drain` in Queue HTTP measurements or use
+`sh bench/broker/profile.sh profile-drain` with the release build above.
+For each of 64 and 2048 steps, compare baseline, drain, drain, baseline
+on verified HTTPS without prewarming. Use the same four CPUs, 2048 MiB,
+8192 slots, 256 queue entries, 8448 outstanding jobs and #42 trace.
+
+Both drivers collect ready results before admission. The drain variant
+also collects completions while waiting for the next scheduled arrival.
+It stops at the scheduled time. Collection can affect driver pacing.
+The scheduler releases the ticket when the call finishes or is dropped,
+before the driver collects the result. A completed job still counts
+toward the driver cap until collected.
+
+For measured tenant 0 arrivals, `delay` gives the metric, sample count,
+nearest-rank p50, p95 and p99 in microseconds, then overflow count.
+Buckets round up to 100 microseconds. A value of 2000100 indicates
+more than two seconds. Ignore percentiles when the sample count is zero.
+
+- `queue` covers timely successes that waited for a slot, from scheduler
+  enqueue to reservation. Direct grants and unstarted requests are excluded.
+- `collect` covers all spawned jobs from return of the call to collection
+  by the driver, including drain and errors. Rejections produce no sample.
+
+The two bounded histograms use at most 160016 bytes of counter storage.
+Both variants pay the same instrumentation cost. Report memory peaks,
+peer results and each healthy second along with percentiles.

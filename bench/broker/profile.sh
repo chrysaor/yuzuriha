@@ -40,11 +40,12 @@ measure() {
             failed=1
         }
 }
-if [ "$scenario" = profile-prime ]; then
+if [ "$scenario" = profile-prime ] || [ "$scenario" = profile-drain ]; then
+    variant=https-${scenario#profile-}
     for steps in 64 2048; do
         measure https "$steps" 2048
-        measure https-prime "$steps" 2048
-        measure https-prime "$steps" 2048
+        measure "$variant" "$steps" 2048
+        measure "$variant" "$steps" 2048
         measure https "$steps" 2048
     done
     exit "$failed"

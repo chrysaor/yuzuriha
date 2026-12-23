@@ -38,8 +38,8 @@ impl Budget {
         state.limit += 1;
         let notifications = state.dispatch();
         drop(state);
-        for wake in notifications {
-            let _ = wake.send(());
+        for (wake, wait) in notifications {
+            let _ = wake.send(wait);
         }
     }
 }

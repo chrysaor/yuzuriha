@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add `AdaptivePool::try_start_with_wait` to distinguish direct grants from
+  queued grants and measure queue residence before an operation starts.
+
 ## 0.2.0 — 2026-12-23
 
 - Add `AdaptivePool::with_policies` to select fixed or dynamic borrowing
