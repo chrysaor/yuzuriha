@@ -2702,6 +2702,7 @@ name = "yuzuriha-broker-check"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "deno_core",
  "flate2",
  "reqwest",
  "serde",
@@ -2709,6 +2710,7 @@ dependencies = [
  "tokio",
  "yuzuriha",
  "yuzuriha-engine",
+ "yuzuriha-typescript",
 ]
 
 [[package]]

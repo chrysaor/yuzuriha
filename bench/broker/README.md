@@ -175,3 +175,51 @@ additional stderr record `compute,mode,turns,verified,largest_group,late_turns,f
 includes warmup and drain. Full counts waits in `wait` mode and immediate
 queue failures otherwise. Verified counts can include items whose
 caller has already left. Peak process RSS includes the entire fixture.
+
+## One calculation per warm V8 turn
+
+Choose `warm` in the same manual workflow or use Linux with GNU time.
+
+```sh
+ulimit -Sn 32768
+cargo build --release --locked --manifest-path bench/broker/Cargo.toml --target-dir engine/target --example compute --example warm
+sh bench/queue/sweep.sh warm > warm.csv
+```
+
+Keep the same outage trace, 64 arithmetic steps, Rust verification,
+arrival deadlines and 10,000 healthy completions in every measured second
+as above. Three trials per mode rotate order. The previous `single`
+and `wait` modes provide fresh-isolate and batched references.
+Compare `cold` and `warm` directly to control for the new owner layout.
+
+Both new modes compile the fixed reviewed TypeScript once and initialize
+two dedicated serial owners before starting the generator. Each tenant
+has one isolate, a private 128-entry channel and its own watchdog. A full
+channel fails immediately. One validated HTTP value enters each JS call
+in a singleton array. Each response has its own one-shot channel.
+Queued stale work is skipped. Active cancellation can leave pure work
+running until completion or deadline. Do not retry. Close both channels
+and join the owners after the HTTP tasks drain.
+
+- `cold` replaces the isolate after every turn on the same thread.
+- `warm` rotates after 8,192 turns or a post-turn used heap sample of
+  at least 16 MiB. Both modes request a 32 MiB V8 heap. Process RSS
+  includes HTTP, instrumentation and runtime overhead. The post-turn
+  measurement cannot catch temporary peaks or establish leak freedom.
+- A watchdog can terminate a running call. Timeout, a failed invocation,
+  a missed reply or a promise count imbalance retires the isolate. A
+  wrong result aborts the experiment. The next live job starts fresh.
+  The stderr line is
+  `isolate,mode,tenant,generations,verified,retired,skipped,max_used_heap_bytes,heap_rotations,full`.
+  These counters include warmup and drain. Full handoffs count as errors
+  in the arrival CSV unless the original deadline has elapsed.
+
+This fixture uses deno_core directly with the same locked V8 build.
+There are no user scripts, actor-selected URLs, credentials or lookup
+grants. Same-tenant globals persist until rotation. The promise hook
+and event-loop drain check the specific reviewed computation. They
+cannot prove that arbitrary code has released all resources. No hostile
+tenant isolation, hard process memory limit or independent security
+review is implied. Keep the [fresh engine](../../engine/README.md) as
+the default. Production reuse remains subject to
+[issue #29](https://github.com/chrysaor/yuzuriha/issues/29).
