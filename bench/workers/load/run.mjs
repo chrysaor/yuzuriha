@@ -10,11 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { usesQueue, profile, checkSamples, budget, modes, phases, trace, summarize } from './trace.mjs';
 
 const smoke = process.argv[2] === '--smoke';
-const { selected, service, limited, rounds = smoke ? 1 : 3 } = profile(process.argv[2]);
+const { selected, service, limited, phaseCount, rounds = smoke ? 1 : 3 } = profile(process.argv[2]);
 const comparison = selected !== undefined;
 const protection = !limited && (comparison || process.argv[2] === '--protection');
 assert.ok(smoke || limited || protection || process.argv[2] === '--paired' || process.argv[2] === '--sample');
-const count = smoke ? 24 : 500;
+const count = phaseCount ?? (smoke ? 24 : 500);
 const interval = 2;
 const jobs = trace(count, interval);
 const path = name => fileURLToPath(new URL(name, import.meta.url));
@@ -47,7 +47,7 @@ async function trial(mode, row) {
   child.stderr.pipe(process.stderr);
   const closed = once(child, 'close').catch(() => [null, 'spawn failed']);
   child.stdin.on('error', () => child.kill('SIGKILL'));
-  const timer = setTimeout(() => child.kill('SIGKILL'), 15000);
+  const timer = setTimeout(() => child.kill('SIGKILL'), jobs.length * interval + 10_000);
   try {
     const lines = createInterface({ input: child.stdout });
     const stream = lines[Symbol.asyncIterator]();
@@ -143,6 +143,10 @@ for (let round = 1; round <= rounds; round++) {
       row.failure = error.message;
       process.exitCode = 1;
     }
-    console.log(JSON.stringify(row));
+    if (!process.stdout.write(JSON.stringify(row) + '\n')) await once(process.stdout, 'drain');
+    if (phaseCount) console.error('round', round, mode, row.failure ?? row.delivered_s);
   }
+  // Invalid calibration invalidates the whole paired estimate. Finish this
+  // round for diagnostics, then leave the partial record for replay.
+  if (phaseCount && process.exitCode) break;
 }

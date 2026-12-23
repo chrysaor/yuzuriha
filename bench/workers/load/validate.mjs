@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import { phases, summarize, usesQueue } from './trace.mjs';
+
+// Derive the expected length and elapsed floor from the caller's fixed trace.
+export function validateTrial(row, jobs) {
+  assert.equal(row.count, jobs.length / phases.length);
+  assert.equal(row.interval, 2);
+  assert.equal(row.sent.length, jobs.length);
+  assert.deepEqual(row.total, summarize(jobs, row.replies));
+  for (const [i, reply] of row.replies.entries()) {
+    const sent = row.sent[reply.id];
+    assert.ok(Number.isFinite(sent));
+    if (reply.id) assert.ok(sent >= row.sent[reply.id - 1]);
+    if (usesQueue(row.policy)) {
+      assert.ok(Number.isSafeInteger(reply.wait_us) && reply.wait_us >= 0);
+      assert.ok(reply.wait_us <= (reply.end - sent) * 1000 + 1);
+    }
+    assert.ok(sent >= jobs[reply.id].scheduled && reply.end >= sent);
+    if (i) assert.ok(reply.end >= row.replies[i - 1].end);
+  }
+  for (const phase of phases) {
+    assert.deepEqual(row.phases[phase], summarize(jobs.filter(j => j.phase === phase),
+      row.replies.filter(r => jobs[r.id].phase === phase)));
+  }
+  assert.equal(row.elapsed_ms, Math.max(jobs.length * row.interval, row.replies.at(-1).end));
+  assert.equal(row.delivered_s, row.total.delivered * 1000 / row.elapsed_ms);
+  for (const sample of [row.before, row.after]) {
+    assert.ok(Number.isFinite(sample.cpu_s) && sample.cpu_s >= 0);
+    assert.ok(Number.isSafeInteger(sample.rss_kib) && sample.rss_kib > 0);
+  }
+  assert.ok(row.after.cpu_s >= row.before.cpu_s);
+}

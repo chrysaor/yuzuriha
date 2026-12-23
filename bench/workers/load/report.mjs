@@ -1,10 +1,12 @@
 // Recompute every local sample from replies, including late deliveries.
 import { median, pairedRatio, pairedDeliveryChange, queueTarget } from './paired.mjs';
+import { validateTrial } from './validate.mjs';
 import { checkRun } from './limited.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { usesQueue, profile, checkSamples, trace, modes, phases, summarize } from './trace.mjs';
 
+assert.notEqual(process.argv[2], '--limited-sustained', 'use sustained.mjs for streaming replay');
 const rows = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 const jobs = trace(500, 2);
 const paired = ['--paired', '--limited'].includes(process.argv[2]);
@@ -45,31 +47,7 @@ for (const { name, group } of groups) {
   assert.deepEqual(group.map(row => row.round), Array.from({ length: rounds }, (_, i) => i + 1));
   for (const row of group) {
     if (protection) checkSamples(row.samples);
-    assert.equal(row.count, 500);
-    assert.equal(row.interval, 2);
-    assert.equal(row.sent.length, jobs.length);
-    assert.deepEqual(row.total, summarize(jobs, row.replies));
-    for (const [i, reply] of row.replies.entries()) {
-      const sent = row.sent[reply.id];
-      assert.ok(Number.isFinite(sent));
-      if (usesQueue(row.policy)) {
-        assert.ok(Number.isSafeInteger(reply.wait_us) && reply.wait_us >= 0);
-        assert.ok(reply.wait_us <= (reply.end - sent) * 1000 + 1);
-      }
-      assert.ok(sent >= jobs[reply.id].scheduled && reply.end >= sent);
-      if (i) assert.ok(reply.end >= row.replies[i - 1].end);
-    }
-    for (const phase of phases) {
-      assert.deepEqual(row.phases[phase], summarize(jobs.filter(j => j.phase === phase),
-        row.replies.filter(r => jobs[r.id].phase === phase)));
-    }
-    assert.equal(row.elapsed_ms, Math.max(5000, row.replies.at(-1).end));
-    assert.equal(row.delivered_s, row.total.delivered * 1000 / row.elapsed_ms);
-    for (const sample of [row.before, row.after]) {
-      assert.ok(Number.isFinite(sample.cpu_s) && sample.cpu_s >= 0);
-      assert.ok(Number.isSafeInteger(sample.rss_kib) && sample.rss_kib > 0);
-    }
-    assert.ok(row.after.cpu_s >= row.before.cpu_s);
+    validateTrial(row, jobs);
     if (usesQueue(row.policy)) {
       const waits = row.replies.map(r => r.wait_us).sort((a, b) => a - b);
       console.log(name, row.round, 'p99 admission wait us', waits[Math.ceil(.99 * waits.length) - 1]);

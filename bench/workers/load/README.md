@@ -775,3 +775,57 @@ so these runs cannot establish that elastic prevented them. Elastic
 had the lowest overall median p99 in both batches but delivered 12,748
 of 15,000 requests across all phases versus 12,757 with four slots and
 12,752 with five. Keep it experimental in the Node fixture.
+
+## Five-minute local clock qualification
+
+[Study #62](https://github.com/chrysaor/yuzuriha/issues/62) extends the
+shared eight-slot comparison to 30,000 arrivals per phase at 2 ms spacing.
+Each warm service receives 150,000 arrivals over five minutes. The five
+phases each last 60 seconds. The 100 ms deadline, container limits,
+clock checks, fixture, order randomization and primary metric above
+remain unchanged. Use the same Rust and Node image IDs as the equal
+Docker limits experiment. Budget about five hours for 20 complete
+rounds and around 1 GiB of free space for the uncompressed trace.
+
+```sh
+make load-limited-sustained > target/sustained.jsonl
+node bench/workers/load/sustained.mjs < target/sustained.jsonl > target/sustained-summary.jsonl
+```
+
+The driver now stops after the first failed round. Keep the partial
+JSONL even when the command exits nonzero. Replaying a failed or partial
+study also exits nonzero and withholds the comparison. Replay retains
+one trial's raw replies and send times at a time. Each summary records
+the SHA-256 of the original JSON line excluding its line terminator.
+Only a complete validated study can produce paired estimates. Generator
+lag measures the difference between scheduled and actual send time.
+
+### Rejected first round, 2026-12-24 KST
+
+On an M3 Max running macOS 26.6.2 with Node 24.21.0 on the host and
+Colima (6 CPUs, 16 GiB), the [short smoke](sustained-smoke.jsonl.gz)
+passed for all three services. The [five-minute run](sustained-drift.jsonl.gz)
+failed the unchanged 5 ms drift check for every arm in round 1. All
+150,000 terminal lines per arm arrived. Minimum probe RTTs stayed below
+0.7 ms. The worker's monotonic offset relative to the host changed as
+follows, in milliseconds.
+
+| Order | Service | Before | After | Change |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Node | -176 | -124 | +52 |
+| 2 | AdaptivePool | -300551 | -300499 | +52 |
+| 3 | Tokio | -600895 | -600843 | +52 |
+
+The operator stopped the driver after collecting the first round.
+A second-round container was created but never started and was removed.
+No replacement trials ran. The automatic stop above was added afterwards.
+The drift is more than half of a deadline, so these rows cannot support
+a delivery comparison. No post-drain resource samples were taken because
+calibration failed first. A separate study should place both clocks in
+the same Linux VM and retain separate resource limits.
+
+```sh
+gzip -dc bench/workers/load/sustained-smoke.jsonl.gz | node bench/workers/load/sustained.mjs --limited-smoke
+# Expected to exit nonzero with three invalid records and no estimate.
+gzip -dc bench/workers/load/sustained-drift.jsonl.gz | node bench/workers/load/sustained.mjs
+```
