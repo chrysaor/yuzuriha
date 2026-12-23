@@ -1,3 +1,4 @@
+import { linuxTrial } from './linux.mjs';
 import { checkClocks, clock, container } from './limited.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFile, execFileSync } from 'node:child_process';
@@ -10,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { usesQueue, profile, checkSamples, budget, modes, phases, trace, summarize } from './trace.mjs';
 
 const smoke = process.argv[2] === '--smoke';
-const { selected, service, limited, phaseCount, rounds = smoke ? 1 : 3 } = profile(process.argv[2]);
+const { selected, service, limited, linux, phaseCount, rounds = smoke ? 1 : 3 } = profile(process.argv[2]);
 const comparison = selected !== undefined;
 const protection = !limited && (comparison || process.argv[2] === '--protection');
 assert.ok(smoke || limited || protection || process.argv[2] === '--paired' || process.argv[2] === '--sample');
@@ -111,14 +112,6 @@ async function trial(mode, row) {
     if (error) throw error;
     assert.equal(row.sent.length, jobs.length);
     assert.deepEqual(await closed, [0, null]);
-    row.total = summarize(jobs, row.replies);
-    row.elapsed_ms = Math.max(jobs.length * interval, row.replies.at(-1).end);
-    row.delivered_s = row.total.delivered * 1000 / row.elapsed_ms;
-    row.phases = {};
-    for (const phase of phases) {
-      row.phases[phase] = summarize(jobs.filter(j => j.phase === phase),
-        row.replies.filter(r => jobs[r.id].phase === phase));
-    }
   } finally {
     clearTimeout(timer);
     if (child.exitCode === null) child.kill('SIGKILL');
@@ -138,7 +131,16 @@ for (let round = 1; round <= rounds; round++) {
   for (const { mode, guard, policy } of order) {
     const row = { round, mode, guard, policy, count, interval, sent: [], replies: [] };
     try {
-      await trial(mode, row);
+      if (linux) await linuxTrial(row);
+      else await trial(mode, row);
+      row.total = summarize(jobs, row.replies);
+      row.elapsed_ms = Math.max(jobs.length * interval, row.replies.at(-1).end);
+      row.delivered_s = row.total.delivered * 1000 / row.elapsed_ms;
+      row.phases = {};
+      for (const phase of phases) {
+        row.phases[phase] = summarize(jobs.filter(j => j.phase === phase),
+          row.replies.filter(r => jobs[r.id].phase === phase));
+      }
     } catch (error) {
       row.failure = error.message;
       process.exitCode = 1;

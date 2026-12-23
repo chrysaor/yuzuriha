@@ -3,14 +3,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { checkRun } from './limited.mjs';
+import { checkRun, checkLimits } from './limited.mjs';
 import { median, pairedRatio } from './paired.mjs';
-import { profile, modes, trace } from './trace.mjs';
+import { profile, modes, phases, trace } from './trace.mjs';
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--limited-smoke', '--limited-sustained'].includes(flag));
-const { phaseCount = 500, rounds } = profile(flag);
+assert.ok(['--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+const { phaseCount = 500, rounds, linux } = profile(flag);
 const jobs = trace(phaseCount, 2);
 const records = [];
 const seen = new Set();
@@ -31,6 +31,20 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(row.activePolicy, undefined);
     assert.equal(row.failure, undefined);
     checkRun([records[0] ?? row, row]);
+    if (linux) {
+      const driver = row.generator;
+      assert.equal(driver.image, row.image);
+      assert.equal(driver.warm_sha256, row.warm_sha256);
+      assert.equal(driver.clockBasis, 'monotonic');
+      for (const point of ['before', 'after']) {
+        checkLimits(driver[point]);
+        assert.equal(row[point].cpuset, '0');
+        assert.equal(driver[point].cpuset, '1');
+      }
+      assert.ok(driver.after.cpu_s >= driver.before.cpu_s);
+    } else {
+      assert.equal(row.generator, undefined);
+    }
     validateTrial(row, jobs);
     const lag = sent.map((time, i) => time - jobs[i].scheduled).sort((a, b) => a - b);
     record.lag_p99_ms = lag[Math.ceil(lag.length * .99) - 1];
@@ -56,8 +70,13 @@ if (process.exitCode) {
       outcomes[key] = group.reduce((sum, row) => sum + row.total[key], 0);
     }
     const latency = group.map(row => row.total.p99_ms);
+    const phaseP99 = {};
+    for (const phase of phases) {
+      const values = group.map(row => row.phases[phase].p99_ms);
+      phaseP99[phase] = values.includes(null) ? null : median(values);
+    }
     console.error(mode, JSON.stringify({
-      outcomes,
+      outcomes, median_phase_p99_ms: phaseP99,
       median_delivered_s: median(group.map(row => row.delivered_s)),
       median_p99_ms: latency.includes(null) ? null : median(latency),
       median_cpu_s: median(group.map(row => row.after.cpu_s - row.before.cpu_s)),

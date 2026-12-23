@@ -74,6 +74,8 @@ export function profile(flag) {
       return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
+    case '--linux-smoke': return { limited: true, rounds: 1, linux: true };
+    case '--linux-sustained': return { limited: true, rounds: 20, phaseCount: 30_000, linux: true };
     case '--limited-sustained': return { limited: true, rounds: 20, phaseCount: 30_000 };
     case '--limited-smoke': return { limited: true, rounds: 1 };
     case '--limited': return { limited: true, rounds: 20 };

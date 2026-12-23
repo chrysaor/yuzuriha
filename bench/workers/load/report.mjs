@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { usesQueue, profile, checkSamples, trace, modes, phases, summarize } from './trace.mjs';
 
-assert.notEqual(process.argv[2], '--limited-sustained', 'use sustained.mjs for streaming replay');
+assert.ok(!['--limited-sustained', '--linux-sustained', '--linux-smoke'].includes(process.argv[2]),
+  'use sustained.mjs for streaming replay');
 const rows = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 const jobs = trace(500, 2);
 const paired = ['--paired', '--limited'].includes(process.argv[2]);

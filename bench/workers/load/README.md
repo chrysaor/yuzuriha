@@ -829,3 +829,96 @@ gzip -dc bench/workers/load/sustained-smoke.jsonl.gz | node bench/workers/load/s
 # Expected to exit nonzero with three invalid records and no estimate.
 gzip -dc bench/workers/load/sustained-drift.jsonl.gz | node bench/workers/load/sustained.mjs
 ```
+
+## Matched Linux generator and service
+
+[Study #63](https://github.com/chrysaor/yuzuriha/issues/63) uses the same
+five-minute trace and limits as #62 with a different timing boundary.
+The generator and service run in separate read-only containers on one
+Linux VM. Both use the same pinned Node Alpine image, one CPU quota,
+256 MiB, no swap, 64 tasks and UID 65534. Each has networking disabled,
+no Linux capabilities and no Docker socket. The generator uses vCPU 1
+and the service vCPU 0. The host checks the effective cpusets and quotas
+before warmup and after drain. Affinity does not dedicate physical cores.
+The host relays lines through the Docker clients. Its scheduling affects
+delivery times even though its clock no longer sets deadlines.
+
+The generator timestamps sends and receives with its monotonic clock.
+Every job has a fixed scheduled arrival. A late send never extends its
+deadline. The fastest of eight round trips before warmup and after drain
+must take at most 5 ms each. The offset must change by at most 5 ms.
+Startup and final trace serialization fall outside the measurement.
+A Linux trial has a 15-second watchdog allowance beyond the schedule.
+The service CPU counter includes warmup and boundary probes. RSS is a
+point sample. These limits cover the two containers independently and
+exclude the host relay.
+
+Set the image IDs from [Equal Docker limits](#equal-docker-limits).
+Use a Docker host with cgroup v2 and both vCPUs available. The short
+pilot runs one randomized triple. The full command needs about five
+hours. Use an empty output path for each study.
+
+```sh
+make load-linux-smoke > target/linux-smoke.jsonl
+node bench/workers/load/sustained.mjs --linux-smoke < target/linux-smoke.jsonl
+make load-linux-sustained > target/linux.jsonl
+node bench/workers/load/sustained.mjs --linux-sustained < target/linux.jsonl > target/linux-trials.jsonl
+```
+
+The streaming report writes compact trial records to stdout and aggregate
+metrics to stderr. Supply the original JSONL for full replay. The digest
+of each raw line binds the retained trial metadata to its send and reply
+arrays. The compact records alone cannot verify individual replies.
+The [short pilot](linux-smoke.jsonl.gz) is a test input for the validation
+suite, including deliberately invalid CPU affinity and swap limits.
+
+### Five-minute Linux results, 2026-12-24 KST
+
+The separate smoke trial completed 7,500 arrivals. The main study ran
+from 03:01 to 08:02 KST on an M3 Max with macOS 26.6.2 and Colima
+(6 vCPUs, 16 GiB, Linux 6.8.0-117-generic). Node 24.21.0 relayed the
+pipes. The two pinned Alpine images above supplied Rust 1.100.0 and
+Node 26.14.0. The release binary SHA-256 was
+`5ab233a85d2e02853422e18d86ca2a07092aadd53bcfd8625b993e87c7dfcc88`.
+
+All 60 trials passed, with 9,000,000 terminal replies and no replacement
+runs. The largest change in calibrated offset was 1 ms. The largest
+minimum probe RTT was 1.422 ms. The [compact trial records](linux-trials.jsonl.gz)
+include the randomized order, limits, per-phase counts, timings and raw
+line digests. The original 606,963,260-byte local JSONL has SHA-256
+`23309bd79cb69db98b4bc7a04021aa8a48c7abc285fa8f90bd0f3437b6b956c4`.
+
+Medians across 20 five-minute trials per service, including drain in the
+delivery rate. Each service had eight slots, no admission queue and 500
+scheduled arrivals/s. Successful p99 measures from scheduled arrival.
+Send lag is measured before the relay. CPU and RSS refer to the service.
+
+| Service | Timely replies/s/core | p99 ms | CPU seconds | Final RSS KiB | Send lag p99 ms | Worst send lag ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| AdaptivePool | 381.96 | 45.82 | 11.08 | 752 | 2.47 | 111.00 |
+| Tokio semaphore | 377.10 | 46.19 | 9.89 | 742 | 2.50 | 366.05 |
+| Node worker | 383.37 | 44.57 | 30.93 | 93,282 | 2.40 | 207.12 |
+
+| Service | Delivered | Deadline | Cancelled | Rejected |
+| --- | ---: | ---: | ---: | ---: |
+| AdaptivePool | 2,288,829 | 76,799 | 31,171 | 603,201 |
+| Tokio semaphore | 2,267,625 | 78,289 | 31,637 | 622,449 |
+| Node worker | 2,299,681 | 79,545 | 29,308 | 591,466 |
+
+Median successful p99 by phase in milliseconds. The maximum individual
+phase p99 was 54.30 ms. The deadline bucket includes replies received at
+or after 100 ms, including requests the generator sent late.
+
+| Service | Normal | Skew | Stall | Recovery | Slow |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| AdaptivePool | 17.05 | 17.09 | 17.04 | 17.23 | 47.68 |
+| Tokio semaphore | 17.57 | 17.59 | 17.43 | 17.64 | 48.19 |
+| Node worker | 16.69 | 16.82 | 16.50 | 16.76 | 46.60 |
+
+The median paired AdaptivePool delivery ratio was 1.00869× versus Tokio
+(95% bootstrap interval 1.00302–1.02066) and 0.99491× versus Node
+(0.98943–0.99997). The bootstrap resamples whole rounds 10,000 times.
+Neither comparison supports a 10× claim. Occasional generator delays
+exceeded the entire deadline in every arm. The services share host
+scheduling and the relay. These are fixture results at a fixed offer
+rate. They establish neither peak throughput nor equivalent isolation.

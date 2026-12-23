@@ -6,15 +6,17 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { profile } from './trace.mjs';
 
-const source = new URL('sustained-smoke.jsonl.gz', import.meta.url);
-const lines = gunzipSync(readFileSync(source)).toString().split('\n', 3);
+const readPilot = name => gunzipSync(readFileSync(new URL(name, import.meta.url)))
+  .toString().trim().split('\n');
+const lines = readPilot('sustained-smoke.jsonl.gz');
+const linux = readPilot('linux-smoke.jsonl.gz');
 const script = fileURLToPath(new URL('sustained.mjs', import.meta.url));
 const { phaseCount, rounds } = profile('--limited-sustained');
 assert.equal(phaseCount, 30_000);
 assert.equal(rounds, 20);
 
-function replay(change, expected, flag = '--limited-smoke') {
-  const rows = lines.map(line => JSON.parse(line));
+function replay(change, expected, flag = '--limited-smoke', pilot = lines) {
+  const rows = pilot.map(line => JSON.parse(line));
   change(rows);
   const input = rows.map(row => JSON.stringify(row)).join('\n');
   const run = spawnSync(process.execPath, [script, flag], { input, encoding: 'utf8' });
@@ -41,3 +43,11 @@ replay(rows => { rows[1].clockEnd.offset_ms += 100; }, 1);
 replay(rows => { rows[2].after.limits.pids = '128'; }, 1);
 replay(rows => { rows[2].sent[0] = -1; }, 1);
 replay(rows => { rows[2].failure = 'aborted'; }, 1);
+
+replay(() => {}, 0, '--linux-smoke', linux);
+replay(() => {}, 1, '--linux-smoke');
+replay(() => {}, 1, '--limited-smoke', linux);
+replay(rows => { rows[1].generator.before.cpuset = '0'; }, 1, '--linux-smoke', linux);
+replay(rows => { rows[2].after.cpuset = '1'; }, 1, '--linux-smoke', linux);
+replay(rows => { rows[0].generator.after.limits.swap = '1'; }, 1, '--linux-smoke', linux);
+replay(rows => { rows[2].generator.image = rows[2].warm_sha256; }, 1, '--linux-smoke', linux);
