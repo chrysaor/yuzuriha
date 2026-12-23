@@ -23,7 +23,7 @@ and [minimum and current consumer check](../verification/package.sh).
 | Public types | Methods, data and explicit traits |
 | --- | --- |
 | `Pool`, `Lane` | Both implement Clone and Debug and expose available(). Pool provides new, try_new, lane and try_lane. Lane provides try_start. Clones share capacity. |
-| `AdaptivePool` | Clone. Provides new, snapshot, try_start and the new with_policies constructor. |
+| `AdaptivePool` | Clone. Provides new, snapshot, try_start, with_policies (0.2.0) and try_start_with_wait (0.2.1). |
 | `Tenant` | Clone and Debug. Public base, max, weight, queue and routes. |
 | `Snapshot` | Clone, Debug, PartialEq and Eq. Public active, by_tenant, by_upstream, queued, above_base and by_route. |
 | `TenantPolicy` | New. Clone, Copy, Debug, PartialEq, Eq and Default. Fixed is the default. Dynamic takes slow_after. |

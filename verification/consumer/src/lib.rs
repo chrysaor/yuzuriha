@@ -15,6 +15,12 @@ pub async fn check(deadline: Instant) -> Result<(), Box<dyn std::error::Error>> 
     };
     let pool = AdaptivePool::new(1, vec![1], vec![policy.clone()])?;
     pool.try_start(0, 0, deadline, op)?.await?;
+    let wait = pool
+        .try_start_with_wait(0, 0, deadline, |wait| {
+            std::future::ready(Ok::<_, std::io::Error>(wait))
+        })?
+        .await?;
+    assert_eq!(wait, None);
     let dynamic = TenantPolicy::Dynamic {
         slow_after: std::time::Duration::from_millis(20),
     };

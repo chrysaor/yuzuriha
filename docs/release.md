@@ -33,7 +33,7 @@ cargo package --list --locked
 cargo package --locked
 make consumer
 cargo publish --dry-run --locked
-shasum -a 256 target/package/yuzuriha-0.2.0.crate
+shasum -a 256 target/package/yuzuriha-0.2.1.crate
 ```
 
 ## Maintainer approval and publication

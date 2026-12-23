@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 — 2026-12-24
 
 - Add `AdaptivePool::try_start_with_wait` to distinguish direct grants from
   queued grants and measure queue residence before an operation starts.
+  Direct grants receive `None`. Queued grants receive `Some(duration)`,
+  excluding executor delay after reservation. No callback runs for a
+  cancelled request that never starts.
+- Add the `queue_wait` and `worker_queue` examples. The worker queue uses
+  an in-memory Tokio channel and loses queued work on process exit.
+- Existing callers can keep using `try_start`. Set `yuzuriha = "0.2.1"`
+  to require the new method. Rust 1.85, Tokio 1.47 and the normal dependency
+  features are unchanged.
 
 ## 0.2.0 — 2026-12-23
 

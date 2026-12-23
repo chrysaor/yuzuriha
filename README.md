@@ -183,7 +183,8 @@ for a worked memory and deadline budget.
 
 ### Did the request wait in the queue?
 
-**Available on main, unreleased in 0.2.0.** Run
+**Requires 0.2.1 or later.** For this API, set `yuzuriha = "0.2.1"`
+in your manifest. Run
 [`cargo run --example queue_wait`](https://github.com/chrysaor/yuzuriha/blob/main/examples/queue_wait.rs)
 from a checkout. The example pauses Tokio time and fills one slot.
 
