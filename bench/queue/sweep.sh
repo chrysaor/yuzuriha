@@ -13,7 +13,7 @@ if [ "${1:-sweep}" = outage ] || [ "${1:-sweep}" = governor ] || [ "${1:-sweep}"
         modes="isolated short dynamic pressure short pressure isolated dynamic pressure dynamic short isolated"
     fi
     if [ "$1" = compute ]; then
-        modes="http single batch single batch http batch http single"
+        modes="http single batch wait single wait http batch wait batch single http"
     fi
     for mode in $modes; do
         run=$((run+1))

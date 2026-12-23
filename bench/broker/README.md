@@ -157,9 +157,12 @@ Run each mode three times in rotated order.
   tenant first, and use the earliest live deadline per group. One late
   turn can fail the whole group. Only independent, batch-compatible
   operations are represented.
+- `wait` uses the same batches. When full, asynchronously reserve a
+  channel slot within the original deadline. Release the permit at
+  dequeue. The existing HTTP slot bounds the waiting caller count.
 
-Both compute modes share one bounded 256-entry handoff queue across
-tenants. A full queue fails immediately. Pending replies are discarded
+All compute modes share one bounded 256-entry handoff queue across
+tenants. In `single` and `batch` a full queue fails immediately. Pending replies are discarded
 on cancellation. The host holds the pool slot through postprocessing.
 An unexpected engine error or incorrect output invalidates the run.
 The shared owner and process provide no hostile-code isolation.
@@ -169,5 +172,6 @@ Check every aligned healthy second against 10,000 timely verified
 of peer faults and 8 seconds of recovery following 4 seconds of warmup.
 See the outage CSV definitions. Errors include failed handoffs. The
 additional stderr record `compute,mode,turns,verified,largest_group,late_turns,full`
-includes warmup and drain. Verified counts can include items whose
+includes warmup and drain. Full counts waits in `wait` mode and immediate
+queue failures otherwise. Verified counts can include items whose
 caller has already left. Peak process RSS includes the entire fixture.

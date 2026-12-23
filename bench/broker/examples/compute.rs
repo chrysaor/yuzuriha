@@ -15,11 +15,20 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use yuzuriha_engine::{PreparedActor, Trust};
 
 const CAP: usize = 256;
 const GATHER: Duration = Duration::from_millis(16);
+// Only wait mode reserves channel space asynchronously. Return that space
+// on dequeue, before grouping or entering V8. The caller owns its HTTP slot.
+struct Entry(Job, Option<OwnedSemaphorePermit>);
+impl Entry {
+    fn dequeue(self) -> Job {
+        drop(self.1);
+        self.0
+    }
+}
 struct Job {
     tenant: usize,
     value: u32,
@@ -71,9 +80,10 @@ fn execute(actor: &PreparedActor, mut jobs: Vec<Job>, stats: &mut Metrics) {
 }
 
 // Only this synchronous owner enters V8. Each turn gets a fresh isolate.
-fn serve(actor: PreparedActor, rx: mpsc::Receiver<Job>, limit: usize) -> Metrics {
+fn serve(actor: PreparedActor, rx: mpsc::Receiver<Entry>, limit: usize) -> Metrics {
     let mut stats = Metrics::default();
     while let Ok(first) = rx.recv() {
+        let first = first.dequeue();
         let mut groups: [Vec<Job>; 2] = Default::default();
         let until = (first.queued + GATHER).min(first.deadline);
         let priority = first.tenant;
@@ -90,6 +100,7 @@ fn serve(actor: PreparedActor, rx: mpsc::Receiver<Job>, limit: usize) -> Metrics
                     job
                 }
             };
+            let job = job.dequeue();
             groups[job.tenant].push(job);
         }
         for tenant in [priority, 1 - priority] {
@@ -99,18 +110,43 @@ fn serve(actor: PreparedActor, rx: mpsc::Receiver<Job>, limit: usize) -> Metrics
     stats
 }
 
+async fn reserve(
+    slots: Arc<Semaphore>,
+    deadline: tokio::time::Instant,
+    busy: &AtomicUsize,
+) -> Result<OwnedSemaphorePermit, ()> {
+    let permit = match slots.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(tokio::sync::TryAcquireError::NoPermits) => {
+            busy.fetch_add(1, Ordering::Relaxed);
+            tokio::time::timeout_at(deadline, slots.acquire_owned())
+                .await
+                .map_err(|_| ())?
+                .map_err(|_| ())?
+        }
+        Err(tokio::sync::TryAcquireError::Closed) => return Err(()),
+    };
+    if tokio::time::Instant::now() >= deadline {
+        return Err(());
+    }
+    Ok(permit)
+}
+
 fn main() {
-    let mode = std::env::args().nth(1).expect("http, single or batch");
+    let mode = std::env::args()
+        .nth(1)
+        .expect("http, single, batch or wait");
     let limit = match mode.as_str() {
         "http" => 0,
         "single" => 1,
-        "batch" => CAP,
+        "batch" | "wait" => CAP,
         _ => panic!("unknown mode"),
     };
     let actor = PreparedActor::prepare(Trust::Reviewed, include_str!("compute.ts")).unwrap();
     let (tx, rx) = mpsc::sync_channel(CAP);
     let busy = Arc::new(AtomicUsize::new(0));
     let full = busy.clone();
+    let slots = (mode == "wait").then(|| Arc::new(Semaphore::new(CAP)));
     let http = thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
@@ -120,10 +156,15 @@ fn main() {
         runtime.block_on(outage::run("short", move |tenant, value, deadline| {
             let sender = tx.clone();
             let full = full.clone();
+            let slots = slots.clone();
             async move {
                 if limit == 0 {
                     return Ok(());
                 }
+                let space = match slots {
+                    Some(slots) => Some(reserve(slots, deadline, &full).await?),
+                    None => None,
+                };
                 let (reply, result) = oneshot::channel();
                 let job = Job {
                     tenant,
@@ -132,9 +173,10 @@ fn main() {
                     queued: Instant::now(),
                     reply,
                 };
-                match sender.try_send(job) {
+                match sender.try_send(Entry(job, space)) {
                     Ok(()) => result.await.map_err(|_| ()),
-                    Err(mpsc::TrySendError::Full(_)) => {
+                    Err(mpsc::TrySendError::Full(entry)) => {
+                        assert!(entry.1.is_none());
                         full.fetch_add(1, Ordering::Relaxed);
                         Err(())
                     }
@@ -160,6 +202,19 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn saturated_handoff_keeps_the_original_deadline() {
+        let slots = Arc::new(Semaphore::new(1));
+        let busy = AtomicUsize::new(0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let permit = reserve(slots.clone(), deadline, &busy).await.unwrap();
+        assert!(reserve(slots.clone(), deadline, &busy).await.is_err());
+        assert_eq!(busy.load(Ordering::Relaxed), 1);
+        drop(permit);
+        assert!(reserve(slots.clone(), deadline, &busy).await.is_err());
+        assert_eq!(slots.available_permits(), 1);
+    }
+
     #[test]
     fn reviewed_turns_separate_tenants_and_skip_stale_work() {
         let actor = PreparedActor::prepare(Trust::Reviewed, include_str!("compute.ts")).unwrap();
@@ -173,17 +228,20 @@ mod tests {
             (1, 17, true),
         ] {
             let (reply, result) = oneshot::channel();
-            tx.try_send(Job {
-                tenant,
-                value,
-                reply,
-                queued: now,
-                deadline: if expired {
-                    now
-                } else {
-                    now + Duration::from_secs(5)
+            tx.try_send(Entry(
+                Job {
+                    tenant,
+                    value,
+                    reply,
+                    queued: now,
+                    deadline: if expired {
+                        now
+                    } else {
+                        now + Duration::from_secs(5)
+                    },
                 },
-            })
+                None,
+            ))
             .unwrap();
             receivers.push(result);
         }
