@@ -249,3 +249,77 @@ same. These are test settings, with no minimum-memory or throughput claim.
 `make engine-check` also exercises the module at zero, 21 and the maximum
 input without KVM. The VM test remains opt-in. A correct reply provides
 no attestation, and untrusted execution remains disabled.
+
+### One warm VM in a reviewed domain
+
+With the same prerequisites, run `make firecracker-warm` once per boot.
+The host selects the [warm fixture](../engine/examples/warm.ts) before launch.
+One guest process handles exactly 16 serial turns over a single connection.
+Every turn transforms the module and creates a fresh V8 isolate. The module
+rejects a pre-existing global marker, installs one containing the input and
+checks it after an await. This checks one JavaScript property. It cannot
+detect residual native memory, shared credentials or other side channels.
+
+A `W` request combines a random 48-bit session value with a four-bit turn
+number, starting at zero. The guest requires the same session and the next
+turn before executing. The host verifies the doubled value before sending
+the acknowledgement. The guest checks that acknowledgement before accepting
+the next turn. Any error terminates the session without retry. The five-second
+engine deadline applies per invocation and the 30-second container watchdog
+covers the entire run. The final `YUZURIHA_WARM_OK` requires VMM exit.
+
+This is a single-slot experiment with no caller-provided code, parallel
+dispatch or cross-tenant assignment. Keep production reuse gated by
+[#29](https://github.com/chrysaor/yuzuriha/issues/29) and untrusted code
+disabled under [#23](https://github.com/chrysaor/yuzuriha/issues/23).
+
+#### Timing boundaries
+
+The host measures from just before spawning Firecracker to accepting the
+guest connection. This excludes builds, Colima startup and container setup.
+Each exchange runs from the host request write through response validation
+and the acknowledgement write. It excludes waiting for the guest to read
+that acknowledgement and excludes shutdown. Turn zero includes the first
+engine initialization. The other 15 turns still pay for fresh isolates.
+
+On 2026-12-24 KST, four separate warm runs completed all 64 turns on an
+M3 Max running macOS 26.6.2 and Colima 0.10.3 (VZ, 4 CPUs, 4 GiB).
+Each used Firecracker 1.19.0, ARM64 Linux 6.1.155, one vCPU, 512 MiB guest
+RAM and the same 768 MiB container limits as the single V8 check. Rust
+1.100.0 built the host in release mode and the guest in the dev profile
+with debug information disabled. No external API or additional tenant
+participated. The machine was shared with other workloads.
+
+The median of the 60 subsequent exchanges was 126.85 ms
+(range 64.05–291.40 ms). These serial samples share four VMs. They do
+not establish sustained throughput or a speedup against another service.
+
+Two separate single-turn V8 checks failed while a local build was running.
+The first lost its connection before receiving a full reply. After adding
+redacted guest diagnostics, the second reported an engine deadline before
+disconnecting. The cause of the first failure remains unknown. The same
+single-turn check and warm run 4 passed after the build with both timeouts
+unchanged. Run the VM checks separately from builds to reduce contention.
+The lightweight smoke check also passed.
+
+Raw host timings in microseconds
+
+| Phase | Boot 1 | Boot 2 | Boot 3 | Boot 4 |
+| --- | ---: | ---: | ---: | ---: |
+| Launch to accept | 5272143 | 5231825 | 10854315 | 4946902 |
+| Turn 0 | 3265304 | 3561991 | 3498553 | 2759803 |
+| Turn 1 | 136877 | 178442 | 214987 | 117857 |
+| Turn 2 | 145470 | 124975 | 138102 | 119737 |
+| Turn 3 | 119324 | 142326 | 143636 | 95829 |
+| Turn 4 | 129696 | 133207 | 135602 | 94650 |
+| Turn 5 | 110923 | 146853 | 115666 | 103990 |
+| Turn 6 | 139733 | 243314 | 93435 | 105401 |
+| Turn 7 | 115314 | 291401 | 104395 | 106664 |
+| Turn 8 | 112977 | 193324 | 120384 | 102933 |
+| Turn 9 | 124301 | 161043 | 134540 | 99177 |
+| Turn 10 | 131904 | 155733 | 157774 | 111129 |
+| Turn 11 | 109825 | 184567 | 116705 | 111226 |
+| Turn 12 | 133276 | 145391 | 120655 | 119236 |
+| Turn 13 | 131994 | 223015 | 135613 | 105869 |
+| Turn 14 | 138093 | 177086 | 128734 | 112473 |
+| Turn 15 | 102134 | 64048 | 145643 | 100344 |

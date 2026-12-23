@@ -1,7 +1,11 @@
-//! One reviewed request per VM. The container watchdog covers the whole exchange.
+//! Bounded, serial requests in one reviewed domain. The container watchdog covers the whole exchange.
 #![forbid(unsafe_code)]
 
 use std::io::{self, Read, Write};
+use std::time::{Duration, Instant};
+
+const LIMIT: u64 = 1 << 52;
+const WARM_TURNS: usize = 16;
 
 fn expect(input: &mut impl Read, expected: &[u8; 9]) -> io::Result<()> {
     let mut frame = [0; 9];
@@ -22,55 +26,88 @@ fn frame(tag: u8, value: u64) -> [u8; 9] {
 pub enum Probe {
     Increment,
     Double,
+    Warm,
 }
 
 impl Probe {
+    fn turns(self) -> usize {
+        match self {
+            Self::Warm => WARM_TURNS,
+            _ => 1,
+        }
+    }
+
     fn tag(self) -> u8 {
         match self {
             Self::Increment => b'Q',
             Self::Double => b'D',
+            Self::Warm => b'W',
         }
     }
 }
 
-pub fn request(mut stream: impl Read + Write, probe: Probe, challenge: u64) -> io::Result<()> {
-    let (challenge, expected) = match probe {
-        Probe::Increment => (challenge, challenge.wrapping_add(1)),
-        Probe::Double => {
-            // Bound both input and doubled output to exact JavaScript integers.
-            let input = challenge & ((1 << 52) - 1);
-            (input, input * 2)
-        }
+pub fn request(
+    mut stream: impl Read + Write,
+    probe: Probe,
+    seed: u64,
+) -> io::Result<Vec<Duration>> {
+    // Reserve the low four bits for the turn in a warm session.
+    let base = match probe {
+        Probe::Increment => seed,
+        Probe::Double => seed % LIMIT,
+        Probe::Warm => (seed % LIMIT) & !(WARM_TURNS as u64 - 1),
     };
-    stream.write_all(&frame(probe.tag(), challenge))?;
-    expect(&mut stream, &frame(b'R', expected))?;
-    // Keep the guest running until its response has reached the host.
-    stream.write_all(&frame(b'A', challenge))
+    let mut times = Vec::with_capacity(probe.turns());
+    for turn in 0..probe.turns() {
+        let challenge = base + turn as u64;
+        let expected = match probe {
+            Probe::Increment => challenge.wrapping_add(1),
+            Probe::Double | Probe::Warm => challenge * 2,
+        };
+        let start = Instant::now();
+        stream.write_all(&frame(probe.tag(), challenge))?;
+        expect(&mut stream, &frame(b'R', expected))?;
+        stream.write_all(&frame(b'A', challenge))?;
+        times.push(start.elapsed());
+    }
+    Ok(times)
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn respond(
     mut stream: impl Read + Write,
     probe: Probe,
-    run: impl FnOnce(u64) -> io::Result<u64>,
+    mut run: impl FnMut(u64) -> io::Result<u64>,
 ) -> io::Result<()> {
-    let mut tag = [0];
-    stream.read_exact(&mut tag)?;
-    if tag != [probe.tag()] {
-        return Err(io::ErrorKind::InvalidData.into());
+    let mut base = 0;
+    for turn in 0..probe.turns() {
+        let mut tag = [0];
+        stream.read_exact(&mut tag)?;
+        if tag != [probe.tag()] {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut bytes = [0; 8];
+        stream.read_exact(&mut bytes)?;
+        let challenge = u64::from_be_bytes(bytes);
+        if !matches!(probe, Probe::Increment) && challenge >= LIMIT {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if matches!(probe, Probe::Warm) {
+            if turn == 0 {
+                base = challenge & !(WARM_TURNS as u64 - 1);
+            }
+            if challenge != base + turn as u64 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        stream.write_all(&frame(b'R', run(challenge)?))?;
+        expect(&mut stream, &frame(b'A', challenge))?;
     }
-    let mut bytes = [0; 8];
-    stream.read_exact(&mut bytes)?;
-    let challenge = u64::from_be_bytes(bytes);
-    if matches!(probe, Probe::Double) && challenge >= 1 << 52 {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    stream.write_all(&frame(b'R', run(challenge)?))?;
-    expect(&mut stream, &frame(b'A', challenge))
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
-pub fn guest(probe: Probe, run: impl FnOnce(u64) -> io::Result<u64>) -> io::Result<()> {
+pub fn guest(probe: Probe, run: impl FnMut(u64) -> io::Result<u64>) -> io::Result<()> {
     use socket2::{Domain, SockAddr, Socket, Type};
     let socket = Socket::new(Domain::VSOCK, Type::STREAM, None)?;
     socket.connect(&SockAddr::vsock(2, 5050))?;
@@ -180,5 +217,85 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(host.read(&mut [0]).unwrap(), 0);
         }
+    }
+
+    #[test]
+    fn warm_session_uses_consecutive_exact_inputs_and_stops_at_its_bound() {
+        let (host, guest) = pair();
+        let worker = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            respond(guest, Probe::Warm, |n| {
+                seen.push(n);
+                Ok(n * 2)
+            })
+            .unwrap();
+            seen
+        });
+        let times = request(host, Probe::Warm, u64::MAX).unwrap();
+        assert_eq!(times.len(), 16);
+        assert_eq!(
+            worker.join().unwrap(),
+            (LIMIT - 16..LIMIT).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn stale_warm_reply_ends_the_session_without_ack_or_retry() {
+        let (host, mut peer) = pair();
+        peer.write_all(&frame(b'R', 64)).unwrap();
+        peer.write_all(&frame(b'R', 64)).unwrap();
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(
+            request(host, Probe::Warm, 32).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let mut sent = Vec::new();
+        peer.read_to_end(&mut sent).unwrap();
+        assert_eq!(
+            sent,
+            [frame(b'W', 32), frame(b'A', 32), frame(b'W', 33)].concat()
+        );
+    }
+
+    #[test]
+    fn warm_guest_rejects_bad_ack_replay_gaps_and_changed_session_before_execution() {
+        for (ack, next) in [(33, None), (32, Some(32)), (32, Some(34)), (32, Some(49))] {
+            let (mut host, guest) = pair();
+            host.write_all(&frame(b'W', 32)).unwrap();
+            host.write_all(&frame(b'A', ack)).unwrap();
+            if let Some(n) = next {
+                host.write_all(&frame(b'W', n)).unwrap();
+            }
+            host.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut seen = Vec::new();
+            let result = respond(guest, Probe::Warm, |n| {
+                seen.push(n);
+                Ok(n * 2)
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(seen, [32]);
+        }
+    }
+
+    #[test]
+    fn warm_guest_never_retries_a_failed_turn() {
+        let (mut host, guest) = pair();
+        host.write_all(&frame(b'W', 32)).unwrap();
+        host.write_all(&frame(b'A', 32)).unwrap();
+        host.write_all(&frame(b'W', 33)).unwrap();
+        host.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut seen = Vec::new();
+        let result = respond(guest, Probe::Warm, |n| {
+            seen.push(n);
+            if n == 33 {
+                return Err(io::Error::other("failed turn"));
+            }
+            Ok(n * 2)
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Other);
+        assert_eq!(seen, [32, 33]);
+        let mut sent = Vec::new();
+        host.read_to_end(&mut sent).unwrap();
+        assert_eq!(sent, frame(b'R', 64));
     }
 }

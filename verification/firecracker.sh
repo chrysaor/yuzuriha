@@ -4,7 +4,7 @@ set -eu
 mode=${1:-smoke}
 case "$mode" in
     smoke) guest_mib=128; container_mem=256m ;;
-    v8) guest_mib=512; container_mem=768m ;;
+    v8|warm) guest_mib=512; container_mem=768m ;;
     *) exit 2 ;;
 esac
 docker_fc() {
@@ -18,7 +18,8 @@ check_guest() {
         /^YUZURIHA_GUEST_READY$/ { ready = 1 }
         ready && /reboot: Power down$/ { shutdown = 1 }
         shutdown && /Firecracker exiting successfully[.] exit_code=0$/ { ok = 1 }
-        ok && /^YUZURIHA_V8_DOUBLE_OK$/ { doubled = 1 }
+        ok && /^YUZURIHA_WARM_OK$/ { warm = 1 }
+        ok && (mode != "warm" || warm) && /^YUZURIHA_V8_DOUBLE_OK$/ { doubled = 1 }
         ok && (mode == "smoke" || doubled) && /^YUZURIHA_VSOCK_OK$/ { exchanged = 1 }
         END { exit !exchanged }
     '
@@ -64,7 +65,7 @@ tar -xOf fc.tgz release-v1.19.0-aarch64/firecracker-v1.19.0-aarch64 > "$work/fir
 chmod 755 "$work/firecracker"
 cp kernel "$work/kernel"
 cp "build/$target/release/vsock-probe" "$work/probe"
-if [ "$mode" = v8 ]; then
+if [ "$mode" != smoke ]; then
     # ARM64 V8 needs __clear_cache, which the self-contained Rust linker lacks.
     fetch gcc.deb https://deb.debian.org/debian/pool/main/g/gcc-12-cross/libgcc-12-dev-arm64-cross_12.2.0-14cross1_all.deb \
         ff1324e262bae2c3aad685c2ed52bd531ab0a2a337a0fe35c3b720947d55b2ba
@@ -88,12 +89,14 @@ id=$(docker_fc create --network none "$image" true)
 docker_fc cp "$id:/bin/busybox" busybox
 docker_fc rm "$id" >/dev/null
 id=
-cat > init <<'INIT'
+guest_arg=guest
+if [ "$mode" = warm ]; then guest_arg=warm; fi
+cat > init <<INIT
 #!/busybox sh
 /busybox mount -t devtmpfs devtmpfs /dev || exit 1
 /busybox mount -t proc proc /proc || exit 1
 echo YUZURIHA_GUEST_READY
-/guest guest || exit 1
+/guest $guest_arg || exit 1
 exec /busybox poweroff -f
 INIT
 chmod 755 init busybox
@@ -113,7 +116,7 @@ cat > vm.json <<JSON
 JSON
 
 set --
-if [ "$mode" = v8 ]; then set -- v8; fi
+if [ "$mode" != smoke ]; then set -- "$mode"; fi
 id=$(docker_fc create --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges --device /dev/kvm --cpus 1 \
     --memory "$container_mem" --memory-swap "$container_mem" --pids-limit 32 --ulimit core=0 \

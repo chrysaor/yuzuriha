@@ -161,3 +161,7 @@ vsock-check:
 .PHONY: firecracker-v8
 firecracker-v8:
 	sh verification/firecracker.sh v8
+
+.PHONY: firecracker-warm
+firecracker-warm:
+	sh verification/firecracker.sh warm
