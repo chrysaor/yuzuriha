@@ -10,6 +10,7 @@ verify: fmt clippy test doc shift scheduler-smoke typescript-check queue-check
 
 .PHONY: queue-check
 queue-check:
+	cargo test --locked --manifest-path bench/Cargo.toml --bin queue_http
 	cargo run --locked --example worker_queue
 	cargo fmt --manifest-path bench/queue/Cargo.toml --check
 	cargo clippy --locked --manifest-path bench/queue/Cargo.toml --all-targets --all-features -- -D warnings

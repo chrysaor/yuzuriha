@@ -55,3 +55,43 @@ cargo test --locked --manifest-path bench/queue/Cargo.toml --features sqlite
 
 The [tests](src/tests.rs) exercise both contracts and kill a worker process
 after a durable claim to check recovery.
+
+## Can the Wait queue deliver 10,000 replies per second?
+
+Use the manual Queue HTTP measurements workflow or run on Linux with GNU
+time and at least 16,384 available file descriptors per process.
+
+```sh
+ulimit -Sn 32768
+cargo build --release --locked --manifest-path bench/Cargo.toml --bin queue_http
+sh bench/queue/sweep.sh > results.csv
+```
+
+Each process schedules 11,000 arrivals/s for one tenant, with four seconds
+of warmup and ten measured seconds. A single four-thread Tokio runtime
+hosts the generator, Wait workers, HTTP/1.1 client and loopback Axum server.
+Each worker has one slot. The channel has as many entries as workers.
+Cap live caller tasks at twice the slots and count excess offers as host
+rejections. Use one two-second deadline from scheduled arrival. Verify
+all 256 response bytes. No proxy, redirects, TLS or retries.
+
+The server sleeps for 50, 200 or 500 ms. Mixed repeats five 200 ms, four
+400 ms and one 1,000 ms delay per ten scheduled IDs (360 ms mean, before
+rejections). Run 64, 256, 1,024 and 4,096 slots sequentially. Repeat the
+two slow profiles at 4,096 and compare two runs at 6,144. At 500 ms,
+5,000 in-flight calls are necessary for 10,000 replies/s even without overhead.
+
+- `delivered_s` counts correct timely completions inside the measurement
+  window divided by ten, including warmup requests finishing there.
+  `min_second` is the smallest of ten aligned one-second completion counts.
+  Check both against 10,000 and report losses separately.
+- `ok + rejected + expired + failed` covers exactly 110,000 measured
+  arrivals, including their drain. Failed includes HTTP errors. Dispatched
+  counts operations started for this cohort.
+- Nearest-rank p99 times start at scheduled arrival. Lag measures generator
+  delay, dispatch includes sender and channel wait through operation start,
+  and reply covers successful end-to-end time. Empty samples print zero.
+- Peak RSS includes server, client, generator, instrumentation and workers
+  for one case. It cannot size the library alone. Offered load caps the
+  observable rate. These short runs do not establish sustained production
+  capacity, CPU-heavy execution costs or fairness across tenants.
