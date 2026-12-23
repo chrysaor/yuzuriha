@@ -14,8 +14,11 @@ is unresolved work. At shutdown join all spawned work before reconciling.
 Measure from submission to operation entry using a monotonic clock. This
 includes admission work, time in the queue and executor scheduling. A grant
 can already count as active before its first poll. An expired unpolled ticket
-can still count as queued. Exact queue residence would require instrumentation
-at enqueue and promotion inside the scheduler.
+can still count as queued. On main, the unreleased
+`AdaptivePool::try_start_with_wait` reports time from enqueue to promotion
+for queued operations that start. A direct grant receives `None`. Count
+expired and cancelled requests separately. Version 0.2.0 supports the
+submission-to-entry measurement above.
 
 Start with one snapshot per second per pool, skip missed ticks, and export
 after the call returns. Tune to the service's latency budget. Snapshotting

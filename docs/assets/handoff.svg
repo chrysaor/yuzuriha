@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 230" width="800" height="230" role="img" aria-labelledby="title desc">
+  <title id="title">Two tenants share 2,048 outbound slots</title>
+  <desc id="desc">A and B start with 1,800 and 248 active calls. As A finishes two groups of 776 calls, B takes the released slots. B's queue shrinks from 1,552 to 776 to zero.</desc>
+  <rect width="800" height="230" rx="16" fill="#152335"/>
+  <g font-family="system-ui, sans-serif" font-size="15" font-weight="600">
+    <g fill="#edf3fa">
+      <text x="24" y="35">2,048 slots</text>
+      <text x="190" y="35" fill="#ffb767">Tenant A</text>
+      <text x="616" y="35" text-anchor="end" fill="#72dfd1">Tenant B</text>
+      <text x="773" y="35" text-anchor="end">B waiting</text>
+      <text x="24" y="84">B joins the queue</text>
+      <text x="24" y="141">A finishes 776</text>
+      <text x="24" y="198">A finishes 776 more</text>
+    </g>
+    <g fill="#ffb767">
+      <rect x="190" y="59" width="374.4" height="38" rx="5"/>
+      <rect x="190" y="116" width="212" height="38" rx="5"/>
+      <rect x="190" y="173" width="50.6" height="38" rx="5"/>
+    </g>
+    <g fill="#72dfd1">
+      <rect x="566.4" y="59" width="49.6" height="38" rx="5"/>
+      <rect x="404" y="116" width="212" height="38" rx="5"/>
+      <rect x="242.6" y="173" width="373.4" height="38" rx="5"/>
+    </g>
+    <g font-family="ui-monospace, monospace" font-size="16" font-weight="700" fill="#102031" text-anchor="middle">
+      <text x="377" y="84">1,800</text><text x="591" y="84">248</text>
+      <text x="296" y="141">1,024</text><text x="510" y="141">1,024</text>
+      <text x="215" y="198">248</text><text x="429" y="198">1,800</text>
+      <g fill="#edf3fa" text-anchor="end">
+        <text x="773" y="84">1,552</text><text x="773" y="141">776</text><text x="773" y="198">0</text>
+      </g>
+    </g>
+  </g>
+</svg>

@@ -6,20 +6,43 @@
   <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/0680d380b6055d5c590b055de05017116ac9d6e5/docs/assets/wordmark/yuzuriha.svg" width="273" alt="Yuzuriha">
 </h1>
 
-<p align="center"><strong>Share outbound concurrency across tenants in a Tokio service.</strong></p>
+<p align="center"><strong>Let busy tenants borrow idle capacity in your Tokio service.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/chrysaor/yuzuriha/actions/workflows/ci.yml">CI</a> ·
+  <a href="https://crates.io/crates/yuzuriha"><img alt="Yuzuriha on crates.io" src="https://img.shields.io/crates/v/yuzuriha.svg"></a>
+  <a href="https://docs.rs/yuzuriha/latest/yuzuriha/"><img alt="API documentation" src="https://docs.rs/yuzuriha/badge.svg"></a>
+  <a href="https://github.com/chrysaor/yuzuriha/actions/workflows/ci.yml"><img alt="CI on main" src="https://github.com/chrysaor/yuzuriha/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/chrysaor/yuzuriha/blob/main/Cargo.toml"><img alt="Minimum Rust 1.85" src="https://img.shields.io/badge/rust-1.85%2B-b7410e"></a>
+</p>
+
+<p align="center">
+  <a href="https://docs.rs/yuzuriha/latest/yuzuriha/">API docs</a> ·
+  <a href="https://github.com/chrysaor/yuzuriha/tree/main/examples">Examples</a> ·
   <a href="https://github.com/chrysaor/yuzuriha/blob/main/docs/design.md">Design</a> ·
   <a href="https://github.com/chrysaor/yuzuriha/blob/main/docs/security.md">Security</a> ·
   <a href="https://github.com/chrysaor/yuzuriha/issues/1">Roadmap</a>
 </p>
 
-One tenant is busy overnight. Another comes online in the morning.
-Yuzuriha lets the first borrow idle slots and gives the second priority
-as calls finish. Running calls keep their slots.
+Yuzuriha limits concurrent outbound calls in Rust. A batch job can use
+spare slots overnight. When another tenant starts sending requests,
+it gets priority for newly freed slots until it reaches its base.
+Calls already in flight keep running.
 
-**0.2.0** · Rust 1.85+ · Tokio `sync` and `time` · No background tasks
+- **Set four limits together.** Cap the whole pool, each tenant, each upstream and each tenant’s use of that upstream.
+- **Bound the wait.** Give each tenant a queue limit and use one deadline for waiting and execution.
+- **Release on drop.** Dropping a future frees its slot or queue entry, even before its first poll.
+
+Tokio is the only direct runtime dependency. Yuzuriha enables just
+`sync` and `time` and spawns no background tasks.
+
+## Watch 2,048 slots change hands
+
+<img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/main/docs/assets/handoff.svg" width="800" alt="A releases 776 slots twice. B grows from 248 to 1,024 to 1,800 active calls, while its queue falls from 1,552 to 776 to zero.">
+
+Each tenant has a base of 1,024 slots. B can borrow beyond its base once
+A has no waiting work. Run [the handoff example](https://github.com/chrysaor/yuzuriha/blob/main/examples/shift.rs)
+from a checkout with `cargo run --example shift`. Local signals control
+completion, so you can reproduce each step without a network.
 
 ## Install
 
@@ -29,22 +52,38 @@ yuzuriha = "0.2.0"
 tokio = { version = "1.47", features = ["macros", "rt", "time"] }
 ```
 
-The examples use Tokio's runtime and macros. Yuzuriha itself enables only
-`sync` and `time`. The optional TypeScript and V8 experiments stay outside
-the published crate.
+The examples also enable Tokio’s runtime and macros. Bring your own HTTP
+client, database driver or async operation.
 
-## See capacity change hands
+## Try a two-slot handoff
 
-Run `cargo run --example shift` from a checkout. Two tenants share 2,048
-slots with a base of 1,024 each. The example controls completion with local
-signals, so you can reproduce the handoff without a network.
+Tenant A borrows both slots. Tenant B queues one call. Dropping A’s
+second future gives B a slot immediately, before B polls its future.
 
-| Event | A active | B active | B waiting |
-| --- | ---: | ---: | ---: |
-| A borrows idle slots | 1,800 | 248 | 0 |
-| B submits 1,552 more calls | 1,800 | 248 | 1,552 |
-| A finishes 776 calls | 1,024 | 1,024 | 776 |
-| A finishes another 776 with no backlog | 248 | 1,800 | 0 |
+```rust
+use tokio::time::{Duration, Instant};
+use yuzuriha::{AdaptivePool, Tenant};
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let tenant = Tenant { base: 1, max: 2, weight: 1, queue: 1, routes: vec![2] };
+    let pool = AdaptivePool::new(2, vec![2], vec![tenant.clone(), tenant])?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let operation = || async { Ok::<_, std::io::Error>(42) };
+
+    let first = pool.try_start(0, 0, deadline, operation)?;
+    let borrowed = pool.try_start(0, 0, deadline, operation)?;
+    let waiting = pool.try_start(1, 0, deadline, operation)?;
+    assert_eq!(pool.snapshot().queued, [0, 1]);
+
+    drop(borrowed);
+    assert_eq!(pool.snapshot().by_tenant, [1, 1]);
+    assert_eq!(waiting.await?, 42);
+    first.await?;
+    assert_eq!(pool.snapshot().active, 0);
+    Ok(())
+}
+```
 
 ## Choose a policy
 
@@ -132,7 +171,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Use `AdaptivePool::try_start_with_wait` to measure queue time. The operation
+**Unreleased on main.** `AdaptivePool::try_start_with_wait` measures queue
+time. This method is absent from 0.2.0. The operation
 receives `None` for immediate admission or `Some(duration)` for time from
 enqueue to slot reservation. This excludes time waiting for the executor
 after reservation. Calls that never start produce no sample.
@@ -190,6 +230,20 @@ to the age of active reservations. Memory-based resizing remains a test
 experiment. See the [scheduler measurements](https://github.com/chrysaor/yuzuriha/blob/main/bench/results/113f573/README.md)
 for contention and deep-queue costs under the fixed policy.
 
+### HTTP/2 under partial failure · benchmark only
+
+In [a reproducible loopback run](https://github.com/chrysaor/yuzuriha/issues/48),
+one healthy tenant shared a host with 15 peers facing slow responses and
+503s. Across four 60-second runs, all 2.64 million healthy requests met
+their two-second deadline. The slowest measured second delivered 10,918
+healthy replies. Cutting one peer’s connection failed 60 of its calls
+in each disconnect run.
+
+The [benchmark](https://github.com/chrysaor/yuzuriha/tree/main/bench/broker#idle-eviction-live-settings-and-forced-disconnects)
+uses four CPUs, 2 GiB, verified loopback TLS, simulated delay and a
+reviewed V8 workload. These figures describe that fixture only. The
+published crate contains neither the HTTP/2 client nor the script engine.
+
 ### TypeScript experiment
 
 The separate [TypeScript package](https://github.com/chrysaor/yuzuriha/tree/main/typescript)
@@ -202,6 +256,15 @@ under the Rust pool's admission limits, without Node.
 Untrusted scripts remain disabled. The [worker isolation checks](https://github.com/chrysaor/yuzuriha/blob/main/docs/security.md#qualification-decision-for-reviewed-fixtures)
 cover reviewed fixtures. The compiler, engine and process controls stay
 outside the Tokio crate.
+
+## Run the examples
+
+| To explore | From a checkout |
+| --- | --- |
+| A stalled response and cancellation | `cargo run --example cancel` |
+| Admission and upstream errors | `cargo run --example errors` |
+| [Metrics and snapshots](https://github.com/chrysaor/yuzuriha/blob/main/docs/observability.md) | `cargo run --example observe` |
+| A bounded worker queue | `cargo run --example worker_queue` |
 
 ## Verify and contribute
 
