@@ -11,17 +11,45 @@ use std::{
 };
 
 const WIDTH: usize = 4;
+
+// Experimental headroom, not an allocator guarantee. Count even slots
+// whose initialization hasn't touched their pages yet.
+fn capacity(available_kib: u64) -> usize {
+    const RESERVE: u64 = 96 * 1024;
+    const SLOT: u64 = 64 * 1024;
+    (available_kib.saturating_sub(RESERVE) / SLOT).min(WIDTH as u64) as usize
+}
+
+struct Background {
+    remaining: usize,
+    memory: Option<Box<dyn FnMut() -> Option<u64>>>,
+}
+
+impl Background {
+    fn budget(&mut self) -> Result<(usize, Option<u64>), Error> {
+        let Some(read) = &mut self.memory else {
+            return Ok((WIDTH, None));
+        };
+        let available = read().ok_or(Error::Worker)?;
+        let target = capacity(available);
+        if target == 0 {
+            return Err(Error::Worker);
+        }
+        Ok((target, Some(available)))
+    }
+}
+
 type Job = (u64, Instant, watchdog::Guard);
-type Worker = thread::JoinHandle<Result<u64, Error>>;
+type Worker = thread::JoinHandle<Result<(u64, Duration), Error>>;
 
 struct Slot {
     send: Option<mpsc::Sender<Job>>,
     worker: Option<Worker>,
-    creation: Duration,
+    ready: Option<mpsc::Receiver<()>>,
 }
 
 impl Slot {
-    fn start(actor: PreparedActor) -> Result<Self, Error> {
+    fn spawn(actor: PreparedActor) -> Result<Self, Error> {
         let (send, job) = mpsc::channel::<Job>();
         let (ready, wait) = mpsc::channel();
         let worker = thread::Builder::new()
@@ -34,7 +62,8 @@ impl Slot {
                 rt.block_on(async {
                     let start = Instant::now();
                     let js = new_runtime(false, None)?;
-                    ready.send(start.elapsed()).map_err(|_| Error::Worker)?;
+                    let creation = start.elapsed();
+                    ready.send(()).map_err(|_| Error::Worker)?;
                     // A single receive keeps the isolate on its original thread.
                     let (input, deadline, guard) = job.recv().map_err(|_| Error::Worker)?;
                     if Instant::now() >= deadline {
@@ -49,22 +78,38 @@ impl Slot {
                         guard,
                     )
                     .await?;
-                    serde_json::from_str(&output).map_err(|_| Error::InvalidResult)
+                    let value = serde_json::from_str(&output).map_err(|_| Error::InvalidResult)?;
+                    Ok((value, creation))
                 })
             })
             .map_err(|_| Error::Worker)?;
-        let Ok(creation) = wait.recv() else {
-            let _ = worker.join();
-            return Err(Error::Worker);
-        };
         Ok(Self {
             send: Some(send),
             worker: Some(worker),
-            creation,
+            ready: Some(wait),
         })
     }
 
+    fn wait(&mut self, deadline: Option<Instant>) -> Result<(), Error> {
+        if let Some(ready) = self.ready.take() {
+            match deadline {
+                None => ready.recv().map_err(|_| Error::Worker)?,
+                Some(end) => ready
+                    .recv_timeout(end.saturating_duration_since(Instant::now()))
+                    .map_err(|err| match err {
+                        mpsc::RecvTimeoutError::Timeout => Error::Deadline,
+                        mpsc::RecvTimeoutError::Disconnected => Error::Worker,
+                    })?,
+            }
+        }
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(Error::Deadline);
+        }
+        Ok(())
+    }
+
     fn consume(mut self, input: u64, deadline: Instant) -> Result<(u64, Duration), Error> {
+        self.wait(Some(deadline))?;
         let (timer, guard) = watchdog::pair();
         self.send
             .take()
@@ -81,7 +126,7 @@ impl Slot {
         if Instant::now() >= deadline {
             return Err(Error::Deadline);
         }
-        Ok((value, self.creation))
+        Ok(value)
     }
 }
 
@@ -95,11 +140,13 @@ impl Drop for Slot {
     }
 }
 
-/// One owner thread, with either on-demand creation or four disposable slots.
+/// One owner thread with at most four disposable slots, including pending starts.
 pub struct Batch {
     actor: PreparedActor,
     width: usize,
     slots: VecDeque<Slot>,
+    background: Option<Background>,
+    budget: (usize, Option<u64>),
     failed: bool,
     owner: PhantomData<Rc<()>>,
 }
@@ -112,6 +159,8 @@ impl Batch {
             actor: PreparedActor::prepare(Trust::Reviewed, include_str!("../examples/warm.ts"))?,
             width: if prefill { WIDTH } else { 1 },
             slots: VecDeque::with_capacity(WIDTH),
+            background: None,
+            budget: (if prefill { WIDTH } else { 1 }, None),
             failed: false,
             owner: PhantomData,
         };
@@ -121,12 +170,58 @@ impl Batch {
         Ok(batch)
     }
 
+    /// Prefill once, then launch replacements after each worker joins.
+    /// The optional trusted sampler reports guest MemAvailable in KiB.
+    pub fn background(
+        turns: usize,
+        memory: Option<Box<dyn FnMut() -> Option<u64>>>,
+    ) -> Result<Self, Error> {
+        if turns == 0 {
+            return Err(Error::InvalidInput);
+        }
+        let mut batch = Self::new(false)?;
+        let mut policy = Background {
+            remaining: turns,
+            memory,
+        };
+        batch.budget = policy.budget()?;
+        batch.width = batch.budget.0.min(turns);
+        batch.background = Some(policy);
+        batch.fill(None)?;
+        Ok(batch)
+    }
+
+    /// Last dispatch target and guest headroom sample, before the session tail cap.
+    pub fn budget(&self) -> (usize, Option<u64>) {
+        self.budget
+    }
+
     fn fill(&mut self, deadline: Option<Instant>) -> Result<(), Error> {
         for _ in 0..self.width {
-            self.slots.push_back(Slot::start(self.actor.clone())?);
-            if deadline.is_some_and(|end| Instant::now() >= end) {
+            let mut slot = Slot::spawn(self.actor.clone())?;
+            slot.wait(deadline)?;
+            self.slots.push_back(slot);
+        }
+        Ok(())
+    }
+
+    fn replenish(&mut self, deadline: Instant) -> Result<(), Error> {
+        let Some(policy) = &mut self.background else {
+            return Ok(());
+        };
+        policy.remaining -= 1;
+        if policy.remaining == 0 {
+            return Ok(());
+        }
+        let target = policy.budget()?.0.min(policy.remaining);
+        self.slots.truncate(target);
+        // Only the owner mutates this queue. In-flight construction occupies
+        // a slot immediately and an input is sent only after readiness.
+        while self.slots.len() < target {
+            if Instant::now() >= deadline {
                 return Err(Error::Deadline);
             }
+            self.slots.push_back(Slot::spawn(self.actor.clone())?);
         }
         Ok(())
     }
@@ -139,10 +234,17 @@ impl Batch {
         }
         self.failed = true;
         let result = self.try_turn(input, deadline);
-        if result.is_err() {
+        // A refill error retires the batch without invalidating or retrying
+        // an already completed turn.
+        if result.is_err() || self.replenish(deadline).is_err() {
             self.slots.clear();
         } else {
             self.failed = false;
+        }
+        if result.is_ok() && Instant::now() >= deadline {
+            self.failed = true;
+            self.slots.clear();
+            return Err(Error::Deadline);
         }
         result
     }
@@ -154,9 +256,18 @@ impl Batch {
         if Instant::now() >= deadline {
             return Err(Error::Deadline);
         }
-        if self.slots.is_empty() {
+        if let Some(policy) = &mut self.background {
+            if policy.remaining == 0 {
+                return Err(Error::Worker);
+            }
+            self.budget = policy.budget()?;
+            self.slots.truncate(self.budget.0);
+        } else if self.slots.is_empty() {
             self.fill(Some(deadline))?;
         }
-        self.slots.pop_front().unwrap().consume(input, deadline)
+        self.slots
+            .pop_front()
+            .ok_or(Error::Worker)?
+            .consume(input, deadline)
     }
 }

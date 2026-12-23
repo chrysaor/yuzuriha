@@ -78,7 +78,7 @@ engine-check:
 	cargo fmt --manifest-path engine/Cargo.toml --check
 	cargo clippy --locked --manifest-path engine/Cargo.toml --features isolate-probe --all-targets -- -D warnings
 	cargo test --locked --manifest-path engine/Cargo.toml -- --show-output
-	cargo test --locked --manifest-path engine/Cargo.toml --example vsock
+	cargo test --locked --manifest-path engine/Cargo.toml --features isolate-probe --example vsock
 	cargo test --locked --manifest-path engine/Cargo.toml --features isolate-probe --test isolate_probe
 	cargo run --locked --manifest-path engine/Cargo.toml --example run
 	cargo run --locked --manifest-path engine/Cargo.toml --example lookup
@@ -174,3 +174,11 @@ firecracker-compare:
 .PHONY: firecracker-isolates
 firecracker-isolates:
 	sh verification/firecracker.sh isolates
+
+.PHONY: firecracker-refill
+firecracker-refill:
+	sh verification/firecracker.sh refill
+
+.PHONY: firecracker-headroom
+firecracker-headroom:
+	sh verification/firecracker.sh headroom

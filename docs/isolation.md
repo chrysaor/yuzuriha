@@ -455,3 +455,51 @@ went from 55.80 to 43.07 ms while nearest-rank p95 rose from 77.04 to
 These are observations from three short sessions per arm on nested
 virtualization. They do not qualify a sustained rate, an availability
 guarantee or a production security boundary. Keep the default unchanged.
+
+### Background replenishment and guest memory, 2026-12-24 KST
+
+Run `make firecracker-refill` with the same stopped profile and idle host
+as above. The [144 samples](../bench/results/firecracker/refill.csv)
+cover nine fresh release VMs in ABC, BCA, CAB order. All nine completed
+16 serial exchanges with correct replies on the same M3 Max, VZ, kernel,
+Firecracker and Rust versions as the single-use experiment. Each guest
+had one vCPU and 512 MiB, with the same container limits and embedded
+`warm.ts`. No boots were replaced.
+
+A waits until the stock is empty and refills synchronously. B starts a
+replacement after joining each consumed worker. C adds a memory budget to
+B. All three prefill before accepting, cap starting, ready and active
+isolates together at four, and discard each isolate after one turn.
+Background construction can overlap exchanges, so runtime construction
+times cannot be subtracted from exchange times to estimate transport cost.
+
+| Arm | Median (ms) | Mean (ms) | p95 (ms) | Max (ms) | Below 10 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A · Stock | 4.514 | 44.034 | 202.226 | 227.238 | 33/48 |
+| B · Background | 3.271 | 33.967 | 157.934 | 174.982 | 31/48 |
+| C · Adaptive | 9.992 | 43.169 | 172.181 | 209.697 | 23/48 |
+
+Latency statistics pool turns 1–15 from each boot (45 observations per
+arm, nearest-rank p95 at rank 43). The last column includes turn 0.
+B reduced observed p95 by 21.9% relative to A, yet fewer exchanges met
+10 ms. C selected four on every dispatch (409,576–413,040 KiB available).
+Its three boots had 11, 3 and 9 exchanges below 10 ms. These short runs
+cannot separate the cost of sampling memory from scheduling variability.
+
+C reads guest Linux `MemAvailable` at setup, before dispatch and before
+each non-final refill. It reserves 96 MiB and allows one slot per full
+64 MiB left, with no credit for memory already held. These experimental
+allowances provide no allocation guarantee. VM and container limits still
+apply. Missing, invalid or insufficient memory retires the batch. A refill
+failure preserves an already completed reply within deadline and never
+replays it. CSV targets show the pre-dispatch budget before limiting
+construction to remaining work. Fixed arms leave available memory blank.
+
+Run `make firecracker-headroom` separately for the
+[32 smaller-guest samples](../bench/results/firecracker/headroom.csv).
+The 384 MiB VM selected two slots (287,196–288,256 KiB available) and
+the 320 MiB VM selected one (225,900–226,620 KiB). Both completed all
+16 turns. These runs check sizing across boots. The engine tests inject
+changing observations within a batch. Neither experiment establishes a
+sustained rate or a 10 ms guarantee. Production defaults and the isolation
+gates in #23 and #29 remain unchanged.

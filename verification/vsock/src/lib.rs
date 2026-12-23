@@ -30,7 +30,7 @@ pub enum Probe {
 }
 
 impl Probe {
-    fn turns(self) -> usize {
+    pub fn turns(self) -> usize {
         match self {
             Self::Warm => WARM_TURNS,
             _ => 1,

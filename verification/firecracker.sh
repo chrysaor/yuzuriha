@@ -4,7 +4,7 @@ set -eu
 mode=${1:-smoke}
 case "$mode" in
     smoke) guest_mib=128; container_mem=256m ;;
-    v8|warm|compare|isolates) guest_mib=512; container_mem=768m ;;
+    v8|warm|compare|isolates|refill|headroom) guest_mib=512; container_mem=768m ;;
     *) exit 2 ;;
 esac
 docker_fc() {
@@ -14,12 +14,28 @@ docker_fc() {
 image=busybox@sha256:f9007078e71733edbd64ace99a0e8bd605222ac8a106685e81f1afc0240359a6
 check_guest() {
     awk -v mode="$mode" -v guest="$guest_arg" '
+        BEGIN { pool = guest ~ /^(stock|demand|background|adaptive)$/ }
         { sub(/\r$/, "") }
         /^YUZURIHA_GUEST_READY$/ { ready = 1 }
         ready && !shutdown && /^prepare_us=[0-9]+$/ { prepared++ }
         ready && !shutdown && /^prefill=(true|false) setup_us=[0-9]+$/ {
-            if ($1 != (guest == "stock" ? "prefill=true" : "prefill=false")) invalid = 1
+            if ($1 != (guest == "demand" ? "prefill=false" : "prefill=true")) invalid = 1
             setup++
+        }
+        ready && !shutdown && /^refill=/ {
+            if ($0 != "refill=" guest) invalid = 1
+            policies++
+        }
+        ready && !shutdown && /^budget=[0-9]+ target=[1-4] available_kib=[0-9]+$/ {
+            if ($1 != "budget=" (budgets + 0)) invalid = 1
+            available = substr($3, 15) + 0
+            target = guest == "demand" ? 1 : 4
+            if (guest == "adaptive") {
+                target = int((available - 98304) / 65536)
+                if (target > 4) target = 4
+            } else if (available != 0) invalid = 1
+            if ($2 != "target=" target) invalid = 1
+            budgets++
         }
         ready && !shutdown && /^slot=[0-9]+ runtime_us=[0-9]+$/ {
             if ($1 != "slot=" (slots + 0)) invalid = 1
@@ -36,9 +52,9 @@ check_guest() {
         ok && (mode != "warm" || warm) && /^YUZURIHA_V8_DOUBLE_OK$/ { doubled = 1 }
         ok && (mode == "smoke" || doubled) && /^YUZURIHA_VSOCK_OK$/ { exchanged = 1 }
         END {
-            if (guest == "stock" || guest == "demand") {
-                if (setup != 1 || slots != 16) invalid = 1
-            } else if (setup || slots) invalid = 1
+            if (pool) {
+                if (setup != 1 || slots != 16 || budgets != 16 || policies != 1) invalid = 1
+            } else if (setup || slots || budgets || policies) invalid = 1
             exit !(exchanged && !invalid && prepared + 0 == (guest == "prepared"))
         }
     '
@@ -94,16 +110,18 @@ if [ "$mode" != smoke ]; then
             CARGO_PROFILE_DEV_DEBUG=0 cargo rustc --locked --target "$target" --target-dir build \
             --manifest-path ../../engine/Cargo.toml --example vsock "$@" -- -C strip=symbols -C link-arg="$PWD/libgcc.a"
     }
-    if [ "$mode" != isolates ]; then
-        build_guest
-        cp "build/$target/debug/examples/vsock" "$work/guest-dev"
-    fi
-    if [ "$mode" = isolates ] || [ "$mode" = compare ]; then
-        set -- --release
-        if [ "$mode" = isolates ]; then set -- "$@" --features isolate-probe; fi
-        build_guest "$@"
-        cp "build/$target/release/examples/vsock" "$work/guest-release"
-    fi
+    case "$mode" in
+        v8|warm|compare)
+            build_guest
+            cp "build/$target/debug/examples/vsock" "$work/guest-dev" ;;
+    esac
+    case "$mode" in
+        isolates|refill|headroom|compare)
+            set -- --release
+            if [ "$mode" != compare ]; then set -- "$@" --features isolate-probe; fi
+            build_guest "$@"
+            cp "build/$target/release/examples/vsock" "$work/guest-release" ;;
+    esac
 else
     cp "$work/probe" "$work/guest-dev"
 fi
@@ -120,7 +138,35 @@ docker_fc cp "$id:/bin/busybox" busybox
 docker_fc rm "$id" >/dev/null
 id=
 mkdir proc dev
-cat > vm.json <<JSON
+# Build both guest binaries before starting Colima. Each arm gets a new
+# container, tmpfs, VMM and vsock connection. Keep unsuccessful runs visible.
+if [ "$mode" = compare ]; then
+    mode=warm
+    set -- A B C B C A C A B
+elif [ "$mode" = isolates ]; then
+    mode=warm
+    set -- demand stock stock demand demand stock
+elif [ "$mode" = refill ]; then
+    mode=warm
+    set -- stock background adaptive background adaptive stock adaptive stock background
+elif [ "$mode" = headroom ]; then
+    mode=warm
+    set -- adaptive-384 adaptive-320
+else
+    set -- "$mode"
+fi
+failed=0
+for arm do
+    case "$arm" in
+        smoke|v8) binary=dev; guest_arg=guest ;;
+        warm|A) binary=dev; guest_arg=warm ;;
+        B) binary=release; guest_arg=warm ;;
+        demand|stock|background|adaptive) binary=release; guest_arg=$arm ;;
+        adaptive-384|adaptive-320) binary=release; guest_arg=adaptive; guest_mib=${arm#adaptive-} ;;
+        C) binary=release; guest_arg=prepared ;;
+    esac
+    echo "arm=$arm binary=$binary fixture=$guest_arg"
+    cat > vm.json <<JSON
 {
   "boot-source": {
     "kernel_image_path": "/boot/kernel",
@@ -133,27 +179,6 @@ cat > vm.json <<JSON
 }
 JSON
 
-# Build both guest binaries before starting Colima. Each arm gets a new
-# container, tmpfs, VMM and vsock connection. Keep unsuccessful runs visible.
-if [ "$mode" = compare ]; then
-    mode=warm
-    set -- A B C B C A C A B
-elif [ "$mode" = isolates ]; then
-    mode=warm
-    set -- demand stock stock demand demand stock
-else
-    set -- "$mode"
-fi
-failed=0
-for arm do
-    case "$arm" in
-        smoke|v8) binary=dev; guest_arg=guest ;;
-        warm|A) binary=dev; guest_arg=warm ;;
-        B) binary=release; guest_arg=warm ;;
-        demand|stock) binary=release; guest_arg=$arm ;;
-        C) binary=release; guest_arg=prepared ;;
-    esac
-    echo "arm=$arm binary=$binary fixture=$guest_arg"
     cp "guest-$binary" guest
     cat > init <<INIT
 #!/busybox sh
