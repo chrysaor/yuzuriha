@@ -4,7 +4,7 @@ set -eu
 mode=${1:-smoke}
 case "$mode" in
     smoke) guest_mib=128; container_mem=256m ;;
-    v8|warm) guest_mib=512; container_mem=768m ;;
+    v8|warm|compare) guest_mib=512; container_mem=768m ;;
     *) exit 2 ;;
 esac
 docker_fc() {
@@ -13,15 +13,21 @@ docker_fc() {
 
 image=busybox@sha256:f9007078e71733edbd64ace99a0e8bd605222ac8a106685e81f1afc0240359a6
 check_guest() {
-    awk -v mode="$mode" '
+    awk -v mode="$mode" -v guest="$guest_arg" '
         { sub(/\r$/, "") }
         /^YUZURIHA_GUEST_READY$/ { ready = 1 }
+        ready && !shutdown && /^prepare_us=[0-9]+$/ { prepared++ }
         ready && /reboot: Power down$/ { shutdown = 1 }
         shutdown && /Firecracker exiting successfully[.] exit_code=0$/ { ok = 1 }
-        ok && /^YUZURIHA_WARM_OK$/ { warm = 1 }
+        ok && /^launch_to_accept_us=[0-9]+$/ { launch++ }
+        ok && /^turn=[0-9]+ exchange_us=[0-9]+$/ {
+            if ($1 != "turn=" (turns + 0)) invalid = 1
+            turns++
+        }
+        ok && /^YUZURIHA_WARM_OK$/ && launch == 1 && turns == 16 { warm = 1 }
         ok && (mode != "warm" || warm) && /^YUZURIHA_V8_DOUBLE_OK$/ { doubled = 1 }
         ok && (mode == "smoke" || doubled) && /^YUZURIHA_VSOCK_OK$/ { exchanged = 1 }
-        END { exit !exchanged }
+        END { exit !(exchanged && !invalid && prepared + 0 == (guest == "prepared")) }
     '
 }
 
@@ -70,12 +76,19 @@ if [ "$mode" != smoke ]; then
     fetch gcc.deb https://deb.debian.org/debian/pool/main/g/gcc-12-cross/libgcc-12-dev-arm64-cross_12.2.0-14cross1_all.deb \
         ff1324e262bae2c3aad685c2ed52bd531ab0a2a337a0fe35c3b720947d55b2ba
     tar -xOf gcc.deb data.tar.xz | tar -xJOf - ./usr/lib/gcc-cross/aarch64-linux-gnu/12/libgcc.a > libgcc.a
-    RUSTY_V8_ARCHIVE_SHA256=7ce87b62fb255d922c232852517847ee990b8f7d232299f54b45c854306e4edf \
-        CARGO_PROFILE_DEV_DEBUG=0 cargo rustc --locked --target "$target" --target-dir build \
-        --manifest-path ../../engine/Cargo.toml --example vsock -- -C strip=symbols -C link-arg="$PWD/libgcc.a"
-    cp "build/$target/debug/examples/vsock" "$work/guest"
+    build_guest() {
+        RUSTY_V8_ARCHIVE_SHA256=7ce87b62fb255d922c232852517847ee990b8f7d232299f54b45c854306e4edf \
+            CARGO_PROFILE_DEV_DEBUG=0 cargo rustc --locked --target "$target" --target-dir build \
+            --manifest-path ../../engine/Cargo.toml --example vsock "$@" -- -C strip=symbols -C link-arg="$PWD/libgcc.a"
+    }
+    build_guest
+    cp "build/$target/debug/examples/vsock" "$work/guest-dev"
+    if [ "$mode" = compare ]; then
+        build_guest --release
+        cp "build/$target/release/examples/vsock" "$work/guest-release"
+    fi
 else
-    cp "$work/probe" "$work/guest"
+    cp "$work/probe" "$work/guest-dev"
 fi
 cd "$work"
 # Only stop a profile this test owns. Never disrupt an existing session.
@@ -89,19 +102,7 @@ id=$(docker_fc create --network none "$image" true)
 docker_fc cp "$id:/bin/busybox" busybox
 docker_fc rm "$id" >/dev/null
 id=
-guest_arg=guest
-if [ "$mode" = warm ]; then guest_arg=warm; fi
-cat > init <<INIT
-#!/busybox sh
-/busybox mount -t devtmpfs devtmpfs /dev || exit 1
-/busybox mount -t proc proc /proc || exit 1
-echo YUZURIHA_GUEST_READY
-/guest $guest_arg || exit 1
-exec /busybox poweroff -f
-INIT
-chmod 755 init busybox
 mkdir proc dev
-printf 'busybox\ninit\nguest\nproc\ndev\n' | cpio -o -H newc > initrd
 cat > vm.json <<JSON
 {
   "boot-source": {
@@ -115,18 +116,55 @@ cat > vm.json <<JSON
 }
 JSON
 
-set --
-if [ "$mode" != smoke ]; then set -- "$mode"; fi
-id=$(docker_fc create --network none --read-only --cap-drop ALL \
-    --security-opt no-new-privileges --device /dev/kvm --cpus 1 \
-    --memory "$container_mem" --memory-swap "$container_mem" --pids-limit 32 --ulimit core=0 \
-    --mount "type=bind,src=$work,dst=/boot,readonly" \
-    --tmpfs /run:rw,noexec,nosuid,nodev,size=1m "$image" \
-    timeout -s KILL 30 /boot/probe "$@")
-docker_fc start -a "$id" > "$work.log" 2>&1 || { cat "$work.log"; exit 1; }
-cat "$work.log"
-test "$(docker_fc inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' "$id")" = '0 false'
-check_guest < "$work.log" || {
-    echo "Missing $mode guest, shutdown or vsock evidence" >&2
-    exit 1
-}
+# Build both guest binaries before starting Colima. Each arm gets a new
+# container, tmpfs, VMM and vsock connection. Keep unsuccessful runs visible.
+if [ "$mode" = compare ]; then
+    mode=warm
+    set -- A B C B C A C A B
+else
+    set -- "$mode"
+fi
+failed=0
+for arm do
+    case "$arm" in
+        smoke|v8) binary=dev; guest_arg=guest ;;
+        warm|A) binary=dev; guest_arg=warm ;;
+        B) binary=release; guest_arg=warm ;;
+        C) binary=release; guest_arg=prepared ;;
+    esac
+    echo "arm=$arm binary=$binary fixture=$guest_arg"
+    cp "guest-$binary" guest
+    cat > init <<INIT
+#!/busybox sh
+/busybox mount -t devtmpfs devtmpfs /dev || exit 1
+/busybox mount -t proc proc /proc || exit 1
+echo YUZURIHA_GUEST_READY
+/guest $guest_arg || exit 1
+exec /busybox poweroff -f
+INIT
+    chmod 755 init busybox
+    printf 'busybox\ninit\nguest\nproc\ndev\n' | cpio -o -H newc > initrd
+
+    set --
+    if [ "$mode" != smoke ]; then set -- "$mode"; fi
+    id=$(docker_fc create --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges --device /dev/kvm --cpus 1 \
+        --memory "$container_mem" --memory-swap "$container_mem" --pids-limit 32 --ulimit core=0 \
+        --mount "type=bind,src=$work,dst=/boot,readonly" \
+        --tmpfs /run:rw,noexec,nosuid,nodev,size=1m "$image" \
+        timeout -s KILL 30 /boot/probe "$@")
+    success=0
+    if docker_fc start -a "$id" > "$work.log" 2>&1 &&
+        [ "$(docker_fc inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' "$id")" = '0 false' ] &&
+        check_guest < "$work.log"; then
+        success=1
+    fi
+    cat "$work.log"
+    docker_fc rm -f "$id" >/dev/null
+    id=
+    if [ "$success" = 0 ]; then
+        echo "Failed arm $arm" >&2
+        failed=1
+    fi
+done
+exit "$failed"

@@ -1,25 +1,60 @@
 //! One reviewed module. No source text or trust policy comes from the socket.
 #[cfg(any(target_os = "linux", test))]
-fn double(source: &str, input: u64) -> std::io::Result<u64> {
-    use std::io::Error;
-    use yuzuriha_engine::{Trust, execute};
+mod fixture {
+    use std::io;
+    use std::time::{Duration, Instant};
+    use yuzuriha_engine::{PreparedActor, Trust, execute};
 
-    let json = execute(Trust::Reviewed, source, &input.to_string()).map_err(Error::other)?;
-    serde_json::from_str(&json).map_err(Error::other)
+    pub enum Module {
+        PerTurn(&'static str),
+        Prepared(PreparedActor),
+    }
+
+    impl Module {
+        pub fn prepare() -> io::Result<Self> {
+            PreparedActor::prepare(Trust::Reviewed, include_str!("warm.ts"))
+                .map(Self::Prepared)
+                .map_err(io::Error::other)
+        }
+
+        pub fn double(&self, input: u64) -> io::Result<u64> {
+            let input = input.to_string();
+            let json = match self {
+                Self::PerTurn(source) => execute(Trust::Reviewed, source, &input),
+                Self::Prepared(actor) => actor.execute_until(
+                    Trust::Reviewed,
+                    &input,
+                    None,
+                    Instant::now() + Duration::from_secs(5),
+                ),
+            }
+            .map_err(io::Error::other)?;
+            serde_json::from_str(&json).map_err(io::Error::other)
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
 fn main() -> std::io::Result<()> {
+    use fixture::Module;
     use vsock_probe::Probe;
-    let (probe, source) = match std::env::args().nth(1).as_deref() {
-        Some("guest") => (Probe::Double, include_str!("double.ts")),
-        Some("warm") => (Probe::Warm, include_str!("warm.ts")),
+    let (probe, module) = match std::env::args().nth(1).as_deref() {
+        Some("guest") => (Probe::Double, Module::PerTurn(include_str!("double.ts"))),
+        Some("warm") => (Probe::Warm, Module::PerTurn(include_str!("warm.ts"))),
+        Some("prepared") => {
+            let start = std::time::Instant::now();
+            let module = Module::prepare()?;
+            println!("prepare_us={}", start.elapsed().as_micros());
+            (Probe::Warm, module)
+        }
         _ => return Err(std::io::ErrorKind::InvalidInput.into()),
     };
     vsock_probe::guest(probe, |input| {
         // Report the redacted category before closing the socket. The host
         // terminates the VM on EOF and may never see main's error message.
-        double(source, input).inspect_err(|error| eprintln!("guest execution: {error}"))
+        module
+            .double(input)
+            .inspect_err(|error| eprintln!("guest execution: {error}"))
     })
 }
 
@@ -31,9 +66,14 @@ fn main() -> std::process::ExitCode {
 
 #[test]
 fn reviewed_module_preserves_exact_results() {
-    for source in [include_str!("double.ts"), include_str!("warm.ts")] {
+    use fixture::Module;
+    for module in [
+        Module::PerTurn(include_str!("double.ts")),
+        Module::PerTurn(include_str!("warm.ts")),
+        Module::prepare().unwrap(),
+    ] {
         for input in [0, 21, (1 << 52) - 1] {
-            assert_eq!(double(source, input).unwrap(), input * 2);
+            assert_eq!(module.double(input).unwrap(), input * 2);
         }
     }
 }

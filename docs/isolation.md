@@ -323,3 +323,68 @@ Raw host timings in microseconds
 | Turn 13 | 131994 | 223015 | 135613 | 105869 |
 | Turn 14 | 138093 | 177086 | 128734 | 112473 |
 | Turn 15 | 102134 | 64048 | 145643 | 100344 |
+
+### Release and prepared TypeScript comparison
+
+Run `make firecracker-compare` with the same dedicated profile stopped and
+no concurrent builds. The script finishes both builds before starting
+Colima. It runs nine fresh guests sequentially, then stops the profile
+even on failure. Each boot gets a fresh container, the same reviewed
+[warm.ts](../engine/examples/warm.ts) and a single 16-turn session.
+The host binary always uses the release profile.
+
+| Arm | Guest build | TypeScript transformation |
+| --- | --- | --- |
+| A | Dev, debug information disabled | Every turn |
+| B | Release | Every turn |
+| C | Same binary as B | Once before connecting |
+
+C reuses only the immutable output of `PreparedActor::prepare`. All arms
+still create fresh isolates, check the global marker, verify the result
+and use the five-second turn deadline and 30-second container watchdog.
+The guest reports `prepare_us` in C. That time is already included in the
+host's launch-to-accept measurement. Adding it again would double count it.
+
+The [predeclared comparison](https://github.com/chrysaor/yuzuriha/issues/55)
+rotates ABC, BCA and CAB to place each arm first, second and third once.
+The unit of comparison is one boot. Take the median of turns 1 through 15,
+keeping launch and turn 0 separate. Within each block compare B with A and
+C with B. Compute the percentage reduction as 100 × (1 − new / baseline).
+Keep failed boots visible and omit incomplete pairs. No replacement runs.
+
+#### Local results, 2026-12-24 KST
+
+The [raw timings in microseconds](../bench/results/firecracker/warm.csv)
+cover 144 verified turns across nine boots. The M3 Max ran macOS 26.6.2,
+Colima 0.10.3 with VZ (4 CPUs, 4 GiB), Firecracker 1.19.0 and ARM64
+Linux 6.1.155. Rust 1.100.0 built the musl guests with the same pinned
+V8 archive. Each VM had one vCPU and 512 MiB in a network-disabled
+one-CPU, 768 MiB container. No external calls or concurrent turns ran.
+
+Each column below is the median of three boot-level measurements, in ms.
+The last column takes the median of turns 1–15 within each boot first.
+
+| Arm | Launch to accept | Preparation inside launch | Turn 0 | Subsequent turns |
+| --- | ---: | ---: | ---: | ---: |
+| A · dev | 2845.11 | — | 1742.05 | 73.42 |
+| B · release | 2608.51 | — | 1427.64 | 57.91 |
+| C · release, prepared | 2709.49 | 83.20 | 1330.32 | 58.04 |
+
+Release reduced subsequent exchange latency in all three blocks. The paired
+reductions were 21.36%, 12.18% and 23.90%. Preparing once had mixed results
+against release with per-turn transformation. The paired reductions were
+−4.09%, 4.27% and 4.16%. The median paired change can differ from the ratio
+of column medians because pairing preserves the order of the blocks.
+
+Use release for further measurements. These three blocks offer little
+evidence for changing the preparation default on this small fixture.
+The dev baseline also varied between this run and the earlier experiment.
+Compare arms within this run only. The figures do not predict production
+throughput, external API latency or multi-tenant isolation.
+
+A setup attempt stopped before boot due to a temporary filename collision.
+The [first comparison batch](../bench/results/firecracker/invalid-exit-check.csv)
+is retained separately. A malformed shell condition prevented validation
+of container exit and OOM status on all nine boots. The table includes only
+the complete batch after correcting that check. No individual boot was
+rerun within either batch.

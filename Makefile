@@ -165,3 +165,7 @@ firecracker-v8:
 .PHONY: firecracker-warm
 firecracker-warm:
 	sh verification/firecracker.sh warm
+
+.PHONY: firecracker-compare
+firecracker-compare:
+	sh verification/firecracker.sh compare
