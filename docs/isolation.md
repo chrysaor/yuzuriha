@@ -155,10 +155,11 @@ security check.
 [The smoke test](../verification/firecracker.sh) exercises a single reviewed
 guest on Apple Silicon. Run it from a trusted checkout shared with Colima.
 It needs Docker CLI, Colima with VZ nested virtualization, curl, shasum,
-tar and cpio. Use a dedicated, stopped profile. For initial setup only,
+tar, cpio and the pinned Rust toolchain. Use a dedicated, stopped profile. For initial setup only,
 create it on a supported Mac and check for the KVM device.
 
 ```sh
+rustup target add aarch64-unknown-linux-musl
 colima start yuzuriha --vm-type vz --nested-virtualization --cpu 4 --memory 4 --activate=false
 colima ssh --profile yuzuriha -- ls -l /dev/kvm
 colima stop yuzuriha
@@ -178,17 +179,40 @@ and run `colima stop yuzuriha` if needed. This opt-in check is separate from
 `make verify` and CI. It exercises neither a tenant workload nor production
 jailer, broker, policy verification or cross-domain isolation.
 
+### One request over virtio-vsock
+
+The [Rust probe](../verification/vsock/src/main.rs) runs on both sides of
+the VM boundary. The host is the Linux container running Firecracker.
+It binds a Unix listener on a private 1 MiB tmpfs before launching the VMM.
+Guest CID 3 connects to host CID 2 on port 5050. [Firecracker](https://github.com/firecracker-microvm/firecracker/blob/main/docs/vsock.md)
+forwards that connection to `/run/guest.sock_5050`. No IP network is enabled.
+
+Each frame has a one-byte tag and a big-endian 64-bit value. The host sends
+`Q` with a fresh value from Linux urandom. The guest answers `R` with that
+value plus one modulo 2⁶⁴. Only a matching result earns an `A` carrying the
+original value. The guest waits for this acknowledgement before powering off.
+One 30-second container watchdog covers launch, accept, exchange and shutdown.
+There is no retry. This detects a stale fixed response. It provides no
+authentication, authorization or evidence of a trustworthy guest.
+
+Run `make vsock-check` on macOS or Linux for the stream tests without KVM.
+These run under `make verify` as well. The separate verification package
+uses Linux-only socket2 for safe AF_VSOCK construction. The published pool
+has no new dependencies. The full VM check requires `make firecracker-smoke`.
+
 ### Observed boot
 
 On an M3 Max with macOS 26.6.2, Colima 0.10.3 (4 CPUs, 4 GiB, VZ),
 Firecracker 1.19.0 booted Linux 6.1.155 with one vCPU and 128 MiB.
 The network-disabled container had one CPU, 256 MiB, no extra swap and a
-32-task limit. The guest had only a BusyBox initramfs and no block drive.
-Within the 30-second VMM timeout the test observed, in order:
+32-task limit. The guest had an initramfs containing BusyBox and the Rust probe, with no block drive.
+Within the 30-second container timeout the test observed, in order:
 
 1. PID 1 printed `YUZURIHA_GUEST_READY`.
 2. The guest kernel reported `reboot: Power down`.
-3. Firecracker reported a clean exit. Docker returned zero without an OOM kill.
+3. Firecracker reported a clean exit.
+4. The Rust host printed `YUZURIHA_VSOCK_OK` after validating the response
+   and reaping the VMM. Docker returned zero without an OOM kill.
 
 The run logged cache topology, PCI option and SELinux deprecation warnings.
 The profile stopped and the original Docker context remained active.

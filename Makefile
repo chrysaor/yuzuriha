@@ -1,6 +1,6 @@
 .PHONY: verify fmt clippy test doc shift loopback
 
-verify: fmt clippy test doc shift scheduler-smoke typescript-check queue-check
+verify: fmt clippy test doc vsock-check shift scheduler-smoke typescript-check queue-check
 	node bench/workers/load/check.mjs
 	gzip -dc bench/workers/load/paired.jsonl.gz | node bench/workers/load/report.mjs --paired > /dev/null
 	gzip -dc bench/workers/load/limited.jsonl.gz | node bench/workers/load/report.mjs --limited > /dev/null
@@ -60,6 +60,7 @@ consumer:
 
 .PHONY: security
 security:
+	cargo deny --locked --manifest-path verification/vsock/Cargo.toml --config deny.toml check
 	cargo deny --locked --manifest-path bench/queue/Cargo.toml --config deny.toml check
 	cargo deny --locked check
 	cargo deny --locked --manifest-path bench/Cargo.toml --config deny.toml check
@@ -149,3 +150,9 @@ tenant-api:
 .PHONY: firecracker-smoke
 firecracker-smoke:
 	sh verification/firecracker.sh
+
+.PHONY: vsock-check
+vsock-check:
+	cargo fmt --manifest-path verification/vsock/Cargo.toml --check
+	cargo clippy --locked --manifest-path verification/vsock/Cargo.toml --all-targets -- -D warnings
+	cargo test --locked --manifest-path verification/vsock/Cargo.toml

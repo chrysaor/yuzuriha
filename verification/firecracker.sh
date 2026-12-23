@@ -12,11 +12,16 @@ check_guest() {
         /^YUZURIHA_GUEST_READY$/ { ready = 1 }
         ready && /reboot: Power down$/ { shutdown = 1 }
         shutdown && /Firecracker exiting successfully[.] exit_code=0$/ { ok = 1 }
-        END { exit !ok }
+        ok && /^YUZURIHA_VSOCK_OK$/ { exchanged = 1 }
+        END { exit !exchanged }
     '
 }
 
 mkdir -p target/firecracker
+target=aarch64-unknown-linux-musl
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+    cargo build --locked --release --target "$target" --target-dir target/firecracker/build \
+    --manifest-path verification/vsock/Cargo.toml
 cd target/firecracker
 work=$(mktemp -d "$PWD/boot.XXXXXX")
 id=
@@ -51,6 +56,7 @@ fetch kernel https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.15/aarch64
 tar -xOf fc.tgz release-v1.19.0-aarch64/firecracker-v1.19.0-aarch64 > "$work/firecracker"
 chmod 755 "$work/firecracker"
 cp kernel "$work/kernel"
+cp "build/$target/release/vsock-probe" "$work/probe"
 cd "$work"
 # Only stop a profile this test owns. Never disrupt an existing session.
 test "$(colima list | awk '$1 == "yuzuriha" {print $2}')" = Stopped || {
@@ -66,10 +72,11 @@ id=
 cat > init <<'INIT'
 #!/busybox sh
 echo YUZURIHA_GUEST_READY
+/probe guest || exit 1
 exec /busybox poweroff -f
 INIT
 chmod 755 init busybox
-printf 'busybox\ninit\n' | cpio -o -H newc > initrd
+printf 'busybox\ninit\nprobe\n' | cpio -o -H newc > initrd
 cat > vm.json <<'JSON'
 {
   "boot-source": {
@@ -78,6 +85,7 @@ cat > vm.json <<'JSON'
     "boot_args": "console=ttyS0 quiet panic=1 reboot=k rdinit=/init"
   },
   "drives": [],
+  "vsock": {"guest_cid": 3, "uds_path": "/run/guest.sock"},
   "machine-config": {"vcpu_count": 1, "mem_size_mib": 128}
 }
 JSON
@@ -85,12 +93,13 @@ JSON
 id=$(docker_fc create --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges --device /dev/kvm --cpus 1 \
     --memory 256m --memory-swap 256m --pids-limit 32 --ulimit core=0 \
-    --mount "type=bind,src=$work,dst=/boot,readonly" "$image" \
-    timeout -s KILL 30 /boot/firecracker --no-api --config-file /boot/vm.json)
+    --mount "type=bind,src=$work,dst=/boot,readonly" \
+    --tmpfs /run:rw,noexec,nosuid,nodev,size=1m "$image" \
+    timeout -s KILL 30 /boot/probe)
 docker_fc start -a "$id" > "$work.log" 2>&1 || { cat "$work.log"; exit 1; }
 cat "$work.log"
 test "$(docker_fc inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' "$id")" = '0 false'
 check_guest < "$work.log" || {
-    echo "Missing guest readiness, power down or clean Firecracker exit" >&2
+    echo "Missing guest readiness, power down, clean Firecracker exit or vsock exchange" >&2
     exit 1
 }
