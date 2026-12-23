@@ -217,6 +217,7 @@ pub async fn run<F, Fut>(
     tls: Option<bool>,
     prime: bool,
     drain: bool,
+    h2: bool,
     verify: F,
 ) where
     F: Fn(usize, u32, Instant) -> Fut + Clone + Send + 'static,
@@ -237,8 +238,8 @@ pub async fn run<F, Fut>(
         })
         .collect();
     let pool = AdaptivePool::new(SLOTS, vec![SLOTS], cfg).unwrap();
-    let (client, server, connections) = Transport::start(SLOTS, tls, prime).await;
-    let after_setup = connections.load(Relaxed);
+    let (client, server, connections) = Transport::start(SLOTS, tls, prime, h2).await;
+    let after_setup = connections.opened.load(Relaxed);
     let mut stats: Vec<_> = (0..n)
         .map(|_| Stats {
             histogram: vec![0; 2000],
@@ -275,7 +276,13 @@ pub async fn run<F, Fut>(
         if id >= RATE * WARM {
             let offset = id - RATE * WARM;
             if tls.is_some() && (offset == 0 || offset == RATE * 5) {
-                opened[usize::from(offset != 0)] = connections.load(Relaxed);
+                opened[usize::from(offset != 0)] = connections.opened.load(Relaxed);
+            }
+            if tls == Some(true)
+                && offset.is_multiple_of(RATE)
+                && matches!(offset / RATE, 0 | 2 | 5 | 10 | 12 | 15)
+            {
+                connections.sample(offset / RATE);
             }
             if offset.is_multiple_of(RATE * 10) {
                 sample(&probes, offset / RATE, lag);
@@ -334,6 +341,9 @@ pub async fn run<F, Fut>(
     while let Some(done) = jobs.join_next().await {
         record(done.unwrap(), start.elapsed(), &mut stats, bins);
     }
+    if tls == Some(true) {
+        connections.sample(seconds);
+    }
     server.abort();
     let snapshot = pool.snapshot();
     assert_eq!(snapshot.active, 0);
@@ -374,7 +384,7 @@ pub async fn run<F, Fut>(
             "connections,{after_setup},{},{},{}",
             opened[0],
             opened[1],
-            connections.load(Relaxed)
+            connections.opened.load(Relaxed)
         );
     }
     for (minute, window) in bins.chunks(60).enumerate() {

@@ -163,16 +163,18 @@ fn main() {
     let limit = match mode.as_str() {
         "cold" => 1,
         "warm" | "soak" | "soak-wait" | "http" | "https" | "https-prime" | "https-drain"
-        | "https-timed" | "https-affine" => TURNS,
+        | "https-timed" | "https-affine" | "https-h2" => TURNS,
         _ => {
             panic!(
-                "expected cold, warm, soak, soak-wait, http, https, https-prime, https-drain, https-timed or https-affine"
+                "expected cold, warm, soak, soak-wait, http, https, https-prime, https-drain, https-timed, https-affine or https-h2"
             )
         }
     };
     let tls = match mode.as_str() {
         "http" => Some(false),
-        "https" | "https-prime" | "https-drain" | "https-timed" | "https-affine" => Some(true),
+        "https" | "https-prime" | "https-drain" | "https-timed" | "https-affine" | "https-h2" => {
+            Some(true)
+        }
         _ => None,
     };
     let rounds = if tls.is_some() {
@@ -202,7 +204,7 @@ fn main() {
     .unwrap();
     let check = match mode.as_str() {
         "https-timed" => Check::Timed(rounds),
-        "https-affine" => Check::affine(rounds),
+        "https-affine" | "https-h2" => Check::affine(rounds),
         _ => Check::Reference(rounds),
     };
     let full = Arc::new((0..n).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
@@ -241,6 +243,7 @@ fn main() {
             tls,
             mode == "https-prime",
             mode == "https-drain",
+            mode == "https-h2",
             verify,
         ));
     } else {

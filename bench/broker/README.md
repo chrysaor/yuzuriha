@@ -421,3 +421,31 @@ without output are excluded and still follow the retirement policy.
 Turn time includes the watchdog, JSON bridge, event loop and scheduling.
 These are elapsed times with clock overhead and can overlap across
 tenants. Use the cgroup CPU delta for whole-process CPU consumption.
+
+### TLS connection reuse through peer timeouts
+
+Choose `profile-reuse` in Queue HTTP measurements or run
+`sh bench/broker/profile.sh profile-reuse` after the release build.
+Compare pooled HTTP/1.1, HTTP/2, HTTP/2, pooled HTTP/1.1 on the
+8192-step trace with the affine checker, baseline collection and no
+prewarming. Both use the same verified TLS 1.3 endpoint and no retries.
+The HTTP/2 variant requires h2 via ALPN and advertises up to 8192
+concurrent streams. Only the unpublished bench enables HTTP/2 features.
+The shared loopback endpoint uses a single trust context. Real upstream
+stream limits, credentials and tenant isolation requirements may differ.
+
+The first ten measured seconds include three-second peer responses
+with a two-second client deadline. A `tls` row gives scheduled second,
+successful server TLS handshakes, summed elapsed nanoseconds for those
+handshakes, failed handshakes, first requests on connections, subsequent
+requests, three-second handlers started and those dropped before reply.
+Counters are cumulative and include the probe and warmup. Subtract the
+row at zero to exclude setup. Samples at 0, 2, 5, 10, 12 and 15 seconds
+follow the arrival driver. The last sample follows client drain.
+Counters can advance between reads. Handshake intervals overlap and
+include scheduling delay. Use cgroup deltas for CPU consumption.
+
+A dropped handler can also reflect a disconnected client. Subsequent
+requests include concurrent streams. An opened connection may receive
+no requests. Compare these counts with peer and healthy results before
+attributing connection changes to timeouts.

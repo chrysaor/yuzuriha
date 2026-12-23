@@ -42,6 +42,7 @@ measure() {
 }
 baseline=https
 case "$scenario" in
+    profile-reuse) baseline=https-affine; variant=https-h2; set -- 8192 ;;
     profile-verifier) baseline=https-timed; variant=https-affine; set -- 8192 ;;
     profile-prime) variant=https-prime; set -- 64 2048 ;;
     profile-drain) variant=https-drain; set -- 64 2048 ;;
