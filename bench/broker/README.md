@@ -273,3 +273,21 @@ warrants investigation. A stable sample cannot rule out small leaks,
 native allocation retention or later failures. RSS includes both ends
 of HTTP, V8, allocator caches and the load driver. The same reviewed-only
 limitations apply.
+
+### Waiting for a warm mailbox
+
+Choose `soak-wait` in the workflow or replace `soak` with `soak-wait`
+in the command above. The original `soak` mode still rejects on a full
+mailbox. Both modes retain 128 entries per tenant. Waiting callers keep
+their HTTP slot and share the original two-second deadline across HTTP,
+channel admission, execution and reply. Cancellation drops the pending
+reservation. After enqueue the owner skips stale jobs and may finish
+already started pure work. No retry or detached sender is created.
+
+In `soak-wait`, the final isolate counter counts encounters with a full
+mailbox, including callers that subsequently succeed. Use the tenant
+outcome rows to count losses. For the 16-tenant hour require at least
+10,000 timely healthy completions in **each** aligned second and at least
+99.999% of the 39,600,000 scheduled healthy arrivals delivered before
+deadline (at most 396 losses across all categories). Evaluate the peers
+and memory separately. A passing run establishes only the observed sample.

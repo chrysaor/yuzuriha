@@ -97,14 +97,61 @@ async fn worker(
     counts
 }
 
+// The HTTP pool slot bounds this wait. No detached sender or retry.
+async fn handoff(
+    sender: &mpsc::Sender<Job>,
+    tenant: usize,
+    value: u32,
+    deadline: tokio::time::Instant,
+    full: &AtomicUsize,
+    wait: bool,
+) -> Result<(), ()> {
+    use tokio::time::{Instant as Clock, timeout_at};
+    let permit = match sender.try_reserve() {
+        Ok(permit) => permit,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            full.fetch_add(1, Relaxed);
+            if !wait {
+                return Err(());
+            }
+            timeout_at(deadline, sender.reserve())
+                .await
+                .map_err(|_| ())?
+                .expect("V8 owner stopped")
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => panic!("V8 owner stopped"),
+    };
+    // A ready permit or reply can win a race with the deadline.
+    if Clock::now() >= deadline {
+        return Err(());
+    }
+    let (result, done) = oneshot::channel();
+    permit.send(Job {
+        tenant,
+        value,
+        deadline: deadline.into_std(),
+        result,
+    });
+    timeout_at(deadline, done)
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    if Clock::now() >= deadline {
+        return Err(());
+    }
+    Ok(())
+}
+
 fn main() {
     let mode = std::env::args().nth(1).unwrap();
     let limit = match mode.as_str() {
         "cold" => 1,
-        "warm" | "soak" => TURNS,
-        _ => panic!("cold, warm or soak"),
+        "warm" | "soak" | "soak-wait" => TURNS,
+        _ => panic!("cold, warm, soak or soak-wait"),
     };
-    let n = if mode == "soak" {
+    let wait = mode == "soak-wait";
+    let long = wait || mode == "soak";
+    let n = if long {
         std::env::args().nth(2).unwrap().parse::<usize>().unwrap()
     } else {
         2
@@ -140,25 +187,9 @@ fn main() {
     let verify = move |tenant: usize, value: u32, deadline: tokio::time::Instant| {
         let sender = senders[tenant].clone();
         let queue_full = queue_full.clone();
-        async move {
-            let (result, done) = oneshot::channel();
-            match sender.try_send(Job {
-                tenant,
-                value,
-                deadline: deadline.into_std(),
-                result,
-            }) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    queue_full[tenant].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    return Err(());
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => panic!("V8 owner stopped"),
-            }
-            done.await.map_err(|_| ())
-        }
+        async move { handoff(&sender, tenant, value, deadline, &queue_full[tenant], wait).await }
     };
-    if mode == "soak" {
+    if long {
         let seconds = std::env::args().nth(3).unwrap().parse().unwrap();
         runtime.block_on(soak::run(probes, seconds, verify));
     } else {
@@ -184,6 +215,68 @@ fn main() {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn full_mailbox_waits_for_space_without_replaying() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let held = tx.reserve().await.unwrap();
+        let full = AtomicUsize::new(0);
+        let at = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut request = Box::pin(handoff(&tx, 0, 17, at, &full, true));
+        tokio::select! {
+            biased;
+            outcome=&mut request=>panic!("lost request before space returned: {outcome:?}"),
+            _=std::future::ready(())=>{}
+        }
+        assert_eq!(full.load(Relaxed), 1);
+        drop(held);
+        let reply = async {
+            let job = rx.recv().await.unwrap();
+            assert_eq!((job.value, job.deadline), (17, at.into_std()));
+            job.result.send(()).unwrap();
+        };
+        assert_eq!(tokio::join!(request, reply).0, Ok(()));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_and_expired_senders_leave_no_job() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let held = tx.reserve().await.unwrap();
+        let full = AtomicUsize::new(0);
+        let at = tokio::time::Instant::now() + Duration::from_secs(2);
+        assert_eq!(handoff(&tx, 0, 1, at, &full, false).await, Err(()));
+        let mut cancelled = Box::pin(handoff(&tx, 0, 2, at, &full, true));
+        tokio::select! {
+            biased;
+            _=&mut cancelled=>panic!("unexpected completion"),
+            _=std::future::ready(())=>{}
+        }
+        drop(cancelled);
+        assert_eq!(handoff(&tx, 0, 3, at, &full, true).await, Err(()));
+        assert_eq!(tokio::time::Instant::now(), at);
+        drop(held);
+        assert_eq!(handoff(&tx, 0, 4, at, &full, true).await, Err(()));
+        assert_eq!(tx.capacity(), 1);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(full.load(Relaxed), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reply_uses_remaining_time_only() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let held = tx.reserve().await.unwrap();
+        let full = AtomicUsize::new(0);
+        let at = tokio::time::Instant::now() + Duration::from_secs(2);
+        let release = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            drop(held);
+        };
+        let (result, _) = tokio::join!(handoff(&tx, 0, 5, at, &full, true), release);
+        assert_eq!(result, Err(()));
+        assert_eq!(tokio::time::Instant::now(), at);
+        assert!(rx.try_recv().unwrap().result.is_closed());
+    }
 
     #[test]
     fn retire_on_timeout_or_residual_work_then_rotate_and_drain() {

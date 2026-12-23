@@ -4,7 +4,7 @@ on:
     inputs:
       scenario:
         type: choice
-        options: [sweep, outage, governor, compute, warm, soak]
+        options: [sweep, outage, governor, compute, warm, soak, soak-wait]
         default: sweep
         required: true
 
@@ -14,17 +14,17 @@ permissions:
 jobs:
   measure:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.scenario == 'soak' && 90 || 20 }}
+    timeout-minutes: ${{ startsWith(inputs.scenario, 'soak') && 90 || 20 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - if: inputs.scenario != 'compute' && inputs.scenario != 'warm' && inputs.scenario != 'soak'
+      - if: inputs.scenario != 'compute' && inputs.scenario != 'warm' && !startsWith(inputs.scenario, 'soak')
         run: cargo build --release --locked --manifest-path bench/Cargo.toml --bin queue_http
       - if: inputs.scenario == 'compute' || inputs.scenario == 'warm'
         run: cargo build --release --locked --manifest-path bench/broker/Cargo.toml --target-dir engine/target --example compute --example warm
-      - if: inputs.scenario == 'soak'
+      - if: startsWith(inputs.scenario, 'soak')
         run: cargo build --release --locked --manifest-path bench/broker/Cargo.toml --target-dir engine/target --example warm
       - name: Measure sequential loopback cases
         env:
@@ -38,12 +38,12 @@ jobs:
           for limit in /sys/fs/cgroup/{cpu.max,memory.max}; do
             if test -r "$limit"; then echo "$limit $(cat "$limit")"; fi
           done
-          if [[ "$SCENARIO" = soak ]]; then
+          if [[ "$SCENARIO" = soak || "$SCENARIO" = soak-wait ]]; then
             for tenants in 2 4 8 16; do
               duration=60
               if [[ "$tenants" = 16 ]]; then duration=3600; fi
               echo "Starting $tenants tenants for $duration seconds"
-              /usr/bin/time -f "peak,$tenants,%M" engine/target/release/examples/warm soak "$tenants" "$duration" 2>&1 | tee -a results.csv
+              /usr/bin/time -f "peak,$tenants,%M" engine/target/release/examples/warm "$SCENARIO" "$tenants" "$duration" 2>&1 | tee -a results.csv
             done
           else
             sh bench/queue/sweep.sh "$SCENARIO" | tee results.csv
