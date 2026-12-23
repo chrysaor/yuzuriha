@@ -1,5 +1,5 @@
 //! Linux-only measurements. No per-request history or unbounded producers.
-use super::{LIMIT, WARM, fixture};
+use super::{LIMIT, WARM, transport::Transport};
 use std::{
     sync::{
         Arc,
@@ -149,7 +149,7 @@ fn sample(probes: &[Arc<Probe>], second: usize, lag: Duration) {
     );
 }
 
-pub async fn run<F, Fut>(probes: Vec<Arc<Probe>>, seconds: usize, verify: F)
+pub async fn run<F, Fut>(probes: Vec<Arc<Probe>>, seconds: usize, tls: Option<bool>, verify: F)
 where
     F: Fn(usize, u32, Instant) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = Result<(), ()>> + Send + 'static,
@@ -169,7 +169,7 @@ where
         })
         .collect();
     let pool = AdaptivePool::new(SLOTS, vec![SLOTS], cfg).unwrap();
-    let (addr, server, client) = fixture(SLOTS).await;
+    let (client, server) = Transport::start(SLOTS, tls).await;
     let mut stats: Vec<_> = (0..n)
         .map(|_| Stats {
             histogram: vec![0; 2000],
@@ -209,13 +209,7 @@ where
         let client = client.clone();
         let check = verify.clone();
         match pool.try_start(tenant, 0, deadline, move || async move {
-            let response = client
-                .get(format!("http://{addr}/{id}/{ms}"))
-                .send()
-                .await
-                .map_err(|_| ())?;
-            let status = response.status().as_u16();
-            let body = response.bytes().await.map_err(|_| ())?;
+            let (status, body) = client.get(id, ms).await?;
             if ms == 0 {
                 assert_eq!(status, 503);
                 assert!(body.is_empty());

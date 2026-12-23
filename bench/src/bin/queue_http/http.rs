@@ -6,7 +6,7 @@ use tokio::{
 };
 pub(super) const WARM: usize = 4;
 pub(super) const LIMIT: Duration = Duration::from_secs(2);
-async fn reply(Path((id, ms)): Path<(u32, u64)>) -> (axum::http::StatusCode, Vec<u8>) {
+pub(super) async fn reply(Path((id, ms)): Path<(u32, u64)>) -> (axum::http::StatusCode, Vec<u8>) {
     if ms == 0 {
         return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Vec::new());
     }

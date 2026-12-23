@@ -291,3 +291,45 @@ outcome rows to count losses. For the 16-tenant hour require at least
 99.999% of the 39,600,000 scheduled healthy arrivals delivered before
 deadline (at most 396 losses across all categories). Evaluate the peers
 and memory separately. A passing run establishes only the observed sample.
+
+## Verified HTTPS and fixed resource limits
+
+Choose `profile` in Queue HTTP measurements on Linux or run from the root
+with Docker, cgroup v2, OpenSSL and GNU binutils.
+
+```sh
+cargo build --release --locked --manifest-path bench/broker/Cargo.toml --target-dir engine/target --example warm
+sh bench/broker/profile.sh
+```
+
+Run five cases in forward and reverse order in fresh local containers
+with four CPUs, no swap and no external network. Each process uses the
+16-tenant soak-wait trace for four warmup and sixty measured seconds.
+The healthy tenant receives 660,000 offers. Check at least 10,000 timely
+completions in every aligned second and at most six healthy losses per
+case for 99.999% observed delivery. Report all misses and process failures.
+
+| Transport | Arithmetic steps per item | Memory limit MiB |
+| --- | ---: | ---: |
+| HTTP | 64 | 2048 |
+| HTTPS | 64 | 2048 |
+| HTTPS | 2048 | 2048 |
+| HTTPS | 2048 | 1280 |
+| HTTPS | 8192 | 2048 |
+
+Both transports use Hyper HTTP/1.1 connection pooling without retries.
+TLS 1.3 uses Rustls with AWS-LC and a private per-sweep test CA. The IP
+must match the leaf certificate. Only the loopback leaf key enters the
+disposable image. One successful probe precedes warmup. New connections
+and reused connections share the trace. This measures neither WAN delay
+nor a handshake on every request. The unpublished broker uses additional
+test dependencies only. Rust repeats the TypeScript calculation to verify
+the result, so increasing the loop count adds CPU cost to both paths.
+
+Each `case` line gives transport, steps and MiB. The existing soak records
+follow. The process validates CPU quota, memory and swap limits at start
+and end. Each `cgroup` row gives stage, limit MiB, CPU and throttled
+microseconds, current and peak bytes, memory max events and OOM kills.
+Counters cover initialization, warmup, measurement and drain, including
+the client, server, generator, verifier and V8. A failed container is
+recorded and fails the sweep after the remaining cases run.

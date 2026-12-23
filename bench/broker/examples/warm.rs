@@ -9,6 +9,8 @@ mod isolate;
 mod outage;
 #[path = "warm/soak.rs"]
 mod soak;
+#[path = "warm/transport.rs"]
+mod transport;
 use http::{LIMIT, WARM, fixture, p99};
 use isolate::{Instance, Watch};
 use std::sync::{
@@ -43,6 +45,7 @@ async fn worker(
     source: &str,
     limit: usize,
     heap_limit: usize,
+    rounds: u32,
     mut rx: mpsc::Receiver<Job>,
     ready: oneshot::Sender<Arc<soak::Probe>>,
 ) -> Counts {
@@ -73,7 +76,7 @@ async fn worker(
         let js = instance.as_mut().unwrap();
         let value = js.turn(&timer, job.value, job.deadline).await;
         if let Some(actual) = value {
-            let expected = (0..64).fold(job.value, |v, i| (v * 31 + i) % 1_000_003);
+            let expected = (0..rounds).fold(job.value, |v, i| (v * 31 + i) % 1_000_003);
             assert_eq!(actual, expected);
             let heap = js.heap();
             probe.heap.store(heap, Relaxed);
@@ -146,10 +149,25 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap();
     let limit = match mode.as_str() {
         "cold" => 1,
-        "warm" | "soak" | "soak-wait" => TURNS,
-        _ => panic!("cold, warm, soak or soak-wait"),
+        "warm" | "soak" | "soak-wait" | "http" | "https" => TURNS,
+        _ => panic!("expected cold, warm, soak, soak-wait, http or https"),
     };
-    let wait = mode == "soak-wait";
+    let tls = match mode.as_str() {
+        "http" => Some(false),
+        "https" => Some(true),
+        _ => None,
+    };
+    let rounds = if tls.is_some() {
+        std::env::args().nth(4).unwrap().parse::<u32>().unwrap()
+    } else {
+        64
+    };
+    assert!(matches!(rounds, 64 | 2048 | 8192));
+    let memory = tls.map(|_| std::env::args().nth(5).unwrap().parse::<u64>().unwrap());
+    if let Some(mb) = memory {
+        transport::counters("start", mb);
+    }
+    let wait = mode == "soak-wait" || tls.is_some();
     let long = wait || mode == "soak";
     let n = if long {
         std::env::args().nth(2).unwrap().parse::<usize>().unwrap()
@@ -159,8 +177,11 @@ fn main() {
     assert!(matches!(n, 2 | 4 | 8 | 16));
     let mut probes = Vec::new();
     deno_core::JsRuntime::init_platform(None);
-    let source =
-        yuzuriha_typescript::prepare(include_str!("compute.ts"), Default::default()).unwrap();
+    let source = yuzuriha_typescript::prepare(
+        &include_str!("compute.ts").replace("i < 64", &format!("i < {rounds}")),
+        Default::default(),
+    )
+    .unwrap();
     let full = Arc::new((0..n).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
     let queue_full = full.clone();
     let mut senders = Vec::new();
@@ -174,7 +195,7 @@ fn main() {
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(worker(tenant, &source, limit, HEAP, rx, ready))
+                .block_on(worker(tenant, &source, limit, HEAP, rounds, rx, ready))
         }));
         probes.push(started.blocking_recv().unwrap());
         senders.push(tx);
@@ -191,7 +212,7 @@ fn main() {
     };
     if long {
         let seconds = std::env::args().nth(3).unwrap().parse().unwrap();
-        runtime.block_on(soak::run(probes, seconds, verify));
+        runtime.block_on(soak::run(probes, seconds, tls, verify));
     } else {
         runtime.block_on(outage::run("short", verify));
     }
@@ -208,6 +229,9 @@ fn main() {
             n.high,
             full[tenant].load(std::sync::atomic::Ordering::Relaxed)
         );
+    }
+    if let Some(mb) = memory {
+        transport::counters("end", mb);
     }
 }
 
@@ -306,7 +330,7 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(worker(0, &source, 2, HEAP, rx, ready))
+                .block_on(worker(0, &source, 2, HEAP, 64, rx, ready))
         });
         started.blocking_recv().unwrap();
         let submit = |value, ms| {
@@ -363,7 +387,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let counts = rt.block_on(worker(0, &source, TURNS, 1, rx, ready));
+        let counts = rt.block_on(worker(0, &source, TURNS, 1, 64, rx, ready));
         assert_eq!(
             (counts.high, counts.generations, counts.verified),
             (2, 2, 2)
