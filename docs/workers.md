@@ -52,9 +52,10 @@ Two additional cases hold both lookups at once. Cancelling B releases
 its actor, tool, input and reply reservations while A can still finish.
 Shutdown with both lookups pending disposes B first and rejects both
 late replies. The [Linux container check](../verification/engine-cgroup.sh)
-runs this exact test under one CPU, 96 MiB and no swap after checking
-the worker policy. A mismatched task limit must prevent the test from
-starting. The parent also verifies that the named test actually ran.
+runs this test and the three mailbox cases below serially under one CPU,
+96 MiB and no swap after checking the worker policy. A mismatched task
+limit must prevent execution. The parent requires a passing result for
+each named test, even when a missing test filter would exit successfully.
 
 This is a test-only proof for two fixed actors in one reviewed domain.
 The pinned V8 binding requires entered isolates to be dropped in reverse
@@ -106,7 +107,11 @@ before the scheduler can promote queued work. The panic still propagates.
 The regression test records a synthetic write, panics before acknowledgement
 and checks that an already queued retry cannot write again. It also rejects
 a buffered reply and verifies that a fresh mailbox can serve a different
-request. Cancelling a pending operation normally leaves the worker available.
+request. A second case cancels a pending turn after a synthetic write
+and triggers a panic in its destructor. The queued caller records the
+shutdown state at its first wake. It must observe retirement, perform
+no second write and release all reservations. A control case cancels
+without a panic and checks that the next turn succeeds.
 This guard requires unwinding. Process aborts and resubmission to another
 worker require separate host supervision and durable request identity.
 

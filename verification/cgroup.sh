@@ -54,6 +54,11 @@ probe() {
     if [ "$size" = overlap ] && [ "$pids" = 32 ]; then
         # An empty libtest filter also exits zero. Require the named case.
         printf '%s\n' "$output" | grep -Fx "$expected_output"
+        for case_name in panic_after_write_retires_worker_before_queued_retry \
+            panic_during_cancellation_retires_before_queued_write \
+            cancelling_a_pending_operation_keeps_the_worker_available; do
+            printf '%s\n' "$output" | grep -Fx "test overlap::mailbox::tests::$case_name ... ok"
+        done
     else
         test "$output" = "$expected_output"
     fi

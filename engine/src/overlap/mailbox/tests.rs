@@ -333,3 +333,83 @@ fn cancelling_a_pending_operation_keeps_the_worker_available() {
         assert_eq!(pool.snapshot(), empty);
     });
 }
+
+#[cfg(panic = "unwind")]
+#[test]
+fn panic_during_cancellation_retires_before_queued_write() {
+    use std::{
+        cell::Cell,
+        panic::{AssertUnwindSafe, catch_unwind},
+        sync::OnceLock,
+        task::{Context, Wake, Waker},
+    };
+
+    // A post-drop check alone could miss promotion before shutdown.
+    struct FirstWake {
+        stop: watch::Receiver<bool>,
+        retired: OnceLock<bool>,
+    }
+    impl Wake for FirstWake {
+        fn wake(self: Arc<Self>) {
+            self.retired
+                .get_or_init(|| self.stop.has_changed().unwrap());
+        }
+    }
+
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            panic!("cleanup after write");
+        }
+    }
+
+    runtime().block_on(async {
+        let pool = queued();
+        let empty = pool.snapshot();
+        let mailbox = Mailbox::new(pool.clone(), 2, 2);
+        let writes = Cell::new(0);
+        let mut active = Box::pin(
+            mailbox
+                .submit(0, "1", deadline(), |_| async {
+                    let _cleanup = Cleanup;
+                    writes.set(writes.get() + 1);
+                    pending().await
+                })
+                .unwrap(),
+        );
+        assert!(deno_core::futures::poll!(&mut active).is_pending());
+        let mut retry = Box::pin(
+            mailbox
+                .submit(0, "1", deadline(), |_| async {
+                    writes.set(writes.get() + 1);
+                    Ok("1".into())
+                })
+                .unwrap(),
+        );
+        let probe = Arc::new(FirstWake {
+            stop: mailbox.stop.subscribe(),
+            retired: OnceLock::new(),
+        });
+        let waker = Waker::from(probe.clone());
+        assert!(
+            retry
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        assert_eq!(pool.snapshot().queued, [1]);
+        assert_eq!(probe.retired.get(), None);
+        let panic = catch_unwind(AssertUnwindSafe(|| drop(active))).unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"cleanup after write"));
+        assert_eq!(probe.retired.get(), Some(&true));
+        let result = retry.await;
+        assert_eq!(writes.get(), 1);
+        assert_eq!(result.err(), Some(TurnError::Shutdown));
+        assert_eq!(
+            mailbox.submit(0, "2", deadline(), echo).err(),
+            Some(Reject::Closed)
+        );
+        assert_eq!(mailbox.available(), (2, 2));
+        assert_eq!(pool.snapshot(), empty);
+    });
+}

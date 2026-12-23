@@ -348,7 +348,14 @@ fn main() {
             // Preserve the verified process limits and the watchdog's PID.
             let error = Command::new("/overlap")
                 .env_clear()
-                .args(["--exact", "overlap::peer_finishes_while_lookup_is_held"])
+                .args([
+                    "--exact",
+                    "--test-threads=1",
+                    "overlap::peer_finishes_while_lookup_is_held",
+                    "overlap::mailbox::tests::panic_after_write_retires_worker_before_queued_retry",
+                    "overlap::mailbox::tests::panic_during_cancellation_retires_before_queued_write",
+                    "overlap::mailbox::tests::cancelling_a_pending_operation_keeps_the_worker_available",
+                ])
                 .exec();
             panic!("cannot start overlap fixture: {error}");
         }
