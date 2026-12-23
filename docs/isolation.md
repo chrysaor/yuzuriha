@@ -533,3 +533,55 @@ request waiting for most of a runtime build. These timings include
 scheduling and transport. They cannot attribute a specific fraction to
 CPU contention. Keep this policy experimental. Neither arm consistently
 met 10 ms, and this serial workload cannot qualify sustained throughput.
+
+### Two concurrent replacements, 2026-12-24 KST
+
+Run `make firecracker-paired` with the same stopped ARM64 profile. A
+allows four unfinished replacements, B one and C two. All keep the same
+four-slot ceiling, initial prefill and FIFO. In B and C the owner polls
+each readiness signal without blocking before spending the remaining
+construction budget. A later slot may finish first. It cannot jump ahead
+of an earlier request or hide an unfinished constructor.
+
+The [comparison plan](https://github.com/chrysaor/yuzuriha/issues/61)
+used all six orderings (ABC BCA CAB CBA BAC ACB). Each letter represents
+a fresh 512 MiB, one-vCPU release VM running the same prepared `warm.ts`
+for 16 serial turns on the M3 Max setup above. All 18 boots succeeded
+with 288 correct replies and no reruns. The [raw CSV](../bench/results/firecracker/paired.csv)
+contains one row per exchange. Recompute the following table with
+`node verification/firecracker-report.mjs` without starting a VM.
+
+Median, mean and nearest-rank p95 exclude turn 0. Each boot contributes
+15 observations (p95 equals its maximum), each arm 90 (rank 86). Times
+round to the nearest microsecond. Counts below 10 ms include turn 0.
+
+| Boot | Median (ms) | Mean (ms) | p95 (ms) | Below 10 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 A | 2.963 | 32.520 | 165.512 | 11/16 |
+| 2 B | 48.702 | 43.896 | 64.713 | 1/16 |
+| 3 C | 22.318 | 34.839 | 93.087 | 7/16 |
+| 4 B | 51.551 | 47.140 | 63.876 | 0/16 |
+| 5 C | 23.087 | 36.611 | 81.463 | 6/16 |
+| 6 A | 3.506 | 39.372 | 181.937 | 9/16 |
+| 7 C | 9.663 | 35.844 | 112.305 | 8/16 |
+| 8 A | 4.495 | 36.590 | 188.155 | 10/16 |
+| 9 B | 53.307 | 47.281 | 67.003 | 1/16 |
+| 10 C | 24.280 | 41.133 | 102.294 | 7/16 |
+| 11 B | 57.973 | 63.762 | 187.002 | 1/16 |
+| 12 A | 3.253 | 41.168 | 223.937 | 9/16 |
+| 13 B | 52.946 | 52.879 | 144.292 | 0/16 |
+| 14 A | 5.322 | 35.247 | 151.531 | 9/16 |
+| 15 C | 10.570 | 35.222 | 95.558 | 7/16 |
+| 16 A | 5.783 | 45.255 | 214.637 | 8/16 |
+| 17 C | 35.891 | 62.480 | 225.378 | 7/16 |
+| 18 B | 53.006 | 48.170 | 66.991 | 1/16 |
+| A | 3.696 | 38.359 | 181.937 | 56/96 |
+| B | 52.889 | 50.521 | 74.173 | 4/96 |
+| C | 22.205 | 41.022 | 117.412 | 42/96 |
+
+C missed the predeclared criterion. Against A, p95 improved by 35.5%,
+but median latency rose from 3.696 to 22.205 ms and 14 fewer exchanges
+finished below 10 ms. B had the lowest pooled p95 and only four fast
+exchanges. None of these caps consistently achieved a 10 ms budget.
+Keep the policies experimental. The test measures short serial exchanges
+on nested virtualization and makes no sustained throughput claim.

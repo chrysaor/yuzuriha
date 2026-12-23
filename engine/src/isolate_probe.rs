@@ -21,7 +21,7 @@ fn capacity(available_kib: u64) -> usize {
 }
 
 struct Background {
-    serial: bool,
+    max_starting: usize,
     remaining: usize,
     memory: Option<Box<dyn FnMut() -> Option<u64>>>,
 }
@@ -155,6 +155,22 @@ impl Drop for Slot {
     }
 }
 
+// Completions may arrive out of order. Poll every starting slot without
+// moving it in the FIFO. A signal arriving after the poll only defers work.
+fn refill_count(slots: &mut VecDeque<Slot>, target: usize, limit: usize) -> Result<usize, Error> {
+    let missing = target.saturating_sub(slots.len());
+    if missing == 0 || limit == WIDTH {
+        return Ok(missing);
+    }
+    let mut starting = 0;
+    for slot in slots {
+        if !slot.is_ready()? {
+            starting += 1;
+        }
+    }
+    Ok(missing.min(limit.saturating_sub(starting)))
+}
+
 /// One owner thread with at most four disposable slots, including pending starts.
 pub struct Batch {
     actor: PreparedActor,
@@ -196,7 +212,7 @@ impl Batch {
         }
         let mut batch = Self::new(false)?;
         let mut policy = Background {
-            serial: false,
+            max_starting: WIDTH,
             remaining: turns,
             memory,
         };
@@ -209,8 +225,16 @@ impl Batch {
 
     /// Allow only one unfinished replacement on the single-vCPU guest.
     pub fn serial(turns: usize) -> Result<Self, Error> {
+        Self::limited(turns, 1)
+    }
+
+    /// Fixed four-slot stock with a separate limit on unfinished replacements.
+    pub fn limited(turns: usize, max_starting: usize) -> Result<Self, Error> {
+        if !(1..=WIDTH).contains(&max_starting) {
+            return Err(Error::InvalidInput);
+        }
         let mut batch = Self::background(turns, None)?;
-        batch.background.as_mut().unwrap().serial = true;
+        batch.background.as_mut().unwrap().max_starting = max_starting;
         Ok(batch)
     }
 
@@ -238,25 +262,12 @@ impl Batch {
         }
         let target = policy.budget()?.0.min(policy.remaining);
         self.slots.truncate(target);
-        // Only the owner mutates this queue. In-flight construction occupies
-        // a slot immediately and an input is sent only after readiness.
-        if policy.serial && self.slots.len() < target {
-            // Prefill waits for every slot. Only the FIFO tail can still be
-            // starting, and a deferred refill always leaves that slot to consume.
-            if let Some(last) = self.slots.back_mut()
-                && !last.is_ready()?
-            {
-                return Ok(());
-            }
-        }
-        while self.slots.len() < target {
+        let starts = refill_count(&mut self.slots, target, policy.max_starting)?;
+        for _ in 0..starts {
             if Instant::now() >= deadline {
                 return Err(Error::Deadline);
             }
             self.slots.push_back(Slot::spawn(self.actor.clone())?);
-            if policy.serial {
-                break;
-            }
         }
         Ok(())
     }
@@ -310,6 +321,35 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unfinished_slots_count_even_when_the_tail_finishes_first() {
+        let pending = || {
+            let (tx, rx) = mpsc::channel();
+            (
+                tx,
+                Slot {
+                    ready: Some(rx),
+                    send: None,
+                    worker: None,
+                },
+            )
+        };
+        let (first, a) = pending();
+        let (second, b) = pending();
+        let mut slots = VecDeque::from([a, b]);
+        assert_eq!(refill_count(&mut slots, 4, 2), Ok(0));
+        second.send(()).unwrap();
+        assert_eq!(refill_count(&mut slots, 4, 2), Ok(1));
+        assert!(!slots[0].is_ready().unwrap());
+        assert!(slots[1].is_ready().unwrap());
+        drop(first);
+        assert_eq!(refill_count(&mut slots, 4, 2), Err(Error::Worker));
+        slots.pop_front();
+        assert_eq!(refill_count(&mut slots, 4, 2), Ok(2));
+        assert_eq!(refill_count(&mut slots, 2, 2), Ok(1));
+        assert_eq!(refill_count(&mut slots, 1, 2), Ok(0));
+    }
 
     #[test]
     fn polling_preserves_readiness_and_detects_failed_construction() {

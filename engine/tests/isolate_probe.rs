@@ -20,6 +20,17 @@ fn one_owner_consumes_fresh_slots_and_retires_failed_batches() {
     // Cancel a whole batch before dispatch and then create a new one.
     drop(Batch::new(true).unwrap());
     assert_eq!(Batch::new(true).unwrap().turn(7, deadline()).unwrap().0, 14);
+    for invalid in [0, 5, usize::MAX] {
+        assert!(matches!(
+            Batch::limited(8, invalid),
+            Err(Error::InvalidInput)
+        ));
+    }
+    let mut paired = Batch::limited(16, 2).unwrap();
+    for input in 0..16 {
+        assert_eq!(paired.turn(input, deadline()).unwrap().0, input * 2);
+    }
+    assert_eq!(paired.turn(16, deadline()), Err(Error::Worker));
     assert!(Batch::serial(0).is_err());
     for turns in [1, 3, 4, 16] {
         let mut batch = Batch::serial(turns).unwrap();

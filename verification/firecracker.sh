@@ -4,7 +4,7 @@ set -eu
 mode=${1:-smoke}
 case "$mode" in
     smoke) guest_mib=128; container_mem=256m ;;
-    v8|warm|compare|isolates|refill|serial|headroom) guest_mib=512; container_mem=768m ;;
+    v8|warm|compare|isolates|refill|serial|paired|headroom) guest_mib=512; container_mem=768m ;;
     *) exit 2 ;;
 esac
 docker_fc() {
@@ -14,7 +14,7 @@ docker_fc() {
 image=busybox@sha256:f9007078e71733edbd64ace99a0e8bd605222ac8a106685e81f1afc0240359a6
 check_guest() {
     awk -v mode="$mode" -v guest="$guest_arg" '
-        BEGIN { pool = guest ~ /^(stock|demand|background|serial|adaptive)$/ }
+        BEGIN { pool = guest ~ /^(stock|demand|background|serial|paired|adaptive)$/ }
         { sub(/\r$/, "") }
         /^YUZURIHA_GUEST_READY$/ { ready = 1 }
         ready && !shutdown && /^prepare_us=[0-9]+$/ { prepared++ }
@@ -116,7 +116,7 @@ if [ "$mode" != smoke ]; then
             cp "build/$target/debug/examples/vsock" "$work/guest-dev" ;;
     esac
     case "$mode" in
-        isolates|refill|serial|headroom|compare)
+        isolates|refill|serial|paired|headroom|compare)
             set -- --release
             if [ "$mode" != compare ]; then set -- "$@" --features isolate-probe; fi
             build_guest "$@"
@@ -152,6 +152,10 @@ elif [ "$mode" = refill ]; then
 elif [ "$mode" = serial ]; then
     mode=warm
     set -- background serial serial background background serial
+elif [ "$mode" = paired ]; then
+    mode=warm
+    set -- background serial paired serial paired background paired background serial \
+        paired serial background serial background paired background paired serial
 elif [ "$mode" = headroom ]; then
     mode=warm
     set -- adaptive-384 adaptive-320
@@ -164,7 +168,7 @@ for arm do
         smoke|v8) binary=dev; guest_arg=guest ;;
         warm|A) binary=dev; guest_arg=warm ;;
         B) binary=release; guest_arg=warm ;;
-        demand|stock|background|serial|adaptive) binary=release; guest_arg=$arm ;;
+        demand|stock|background|serial|paired|adaptive) binary=release; guest_arg=$arm ;;
         adaptive-384|adaptive-320) binary=release; guest_arg=adaptive; guest_mib=${arm#adaptive-} ;;
         C) binary=release; guest_arg=prepared ;;
     esac

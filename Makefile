@@ -1,6 +1,7 @@
 .PHONY: verify fmt clippy test doc shift loopback
 
 verify: fmt clippy test doc vsock-check shift scheduler-smoke typescript-check queue-check
+	node verification/firecracker-report.mjs
 	node bench/workers/load/check.mjs
 	gzip -dc bench/workers/load/paired.jsonl.gz | node bench/workers/load/report.mjs --paired > /dev/null
 	gzip -dc bench/workers/load/limited.jsonl.gz | node bench/workers/load/report.mjs --limited > /dev/null
@@ -188,3 +189,7 @@ firecracker-headroom:
 .PHONY: firecracker-serial
 firecracker-serial:
 	sh verification/firecracker.sh serial
+
+.PHONY: firecracker-paired
+firecracker-paired:
+	sh verification/firecracker.sh paired
