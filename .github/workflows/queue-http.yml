@@ -4,7 +4,7 @@ on:
     inputs:
       scenario:
         type: choice
-        options: [sweep, outage, governor]
+        options: [sweep, outage, governor, compute]
         default: sweep
         required: true
 
@@ -20,7 +20,10 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - run: cargo build --release --locked --manifest-path bench/Cargo.toml --bin queue_http
+      - if: inputs.scenario != 'compute'
+        run: cargo build --release --locked --manifest-path bench/Cargo.toml --bin queue_http
+      - if: inputs.scenario == 'compute'
+        run: cargo build --release --locked --manifest-path bench/broker/Cargo.toml --target-dir engine/target --example compute
       - name: Measure sequential loopback cases
         env:
           SCENARIO: ${{ inputs.scenario }}

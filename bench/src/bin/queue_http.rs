@@ -4,7 +4,9 @@ mod inbox;
 #[path = "queue_http/outage.rs"]
 mod outage;
 
-use axum::{Router, extract::Path, routing::get};
+#[path = "queue_http/http.rs"]
+mod http;
+use http::{LIMIT, WARM, fixture, p99};
 use std::{
     env,
     sync::{
@@ -13,15 +15,13 @@ use std::{
     },
 };
 use tokio::{
-    net::TcpListener,
     task::JoinSet,
-    time::{Duration, Instant, sleep, sleep_until},
+    time::{Duration, Instant, sleep_until},
 };
 
 const RATE: usize = 11_000;
-const WARM: usize = 4;
+
 const SECONDS: usize = 10;
-const LIMIT: Duration = Duration::from_secs(2);
 
 fn delay(profile: &str, id: u32) -> u64 {
     match profile {
@@ -35,16 +35,6 @@ fn delay(profile: &str, id: u32) -> u64 {
         },
         _ => panic!("unknown delay profile"),
     }
-}
-
-async fn reply(Path((id, ms)): Path<(u32, u64)>) -> (axum::http::StatusCode, Vec<u8>) {
-    if ms == 0 {
-        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Vec::new());
-    }
-    sleep(Duration::from_millis(ms.min(3000))).await;
-    let mut body = vec![0; 256];
-    body[..4].copy_from_slice(&id.to_le_bytes());
-    (axum::http::StatusCode::OK, body)
 }
 
 fn scheduled(id: usize) -> Duration {
@@ -92,43 +82,13 @@ impl Stats {
     }
 }
 
-fn p99(values: &mut [u64]) -> u64 {
-    if values.is_empty() {
-        return 0;
-    }
-    values.sort_unstable();
-    values[(values.len() * 99).div_ceil(100) - 1]
-}
-
-async fn fixture(
-    slots: usize,
-) -> (
-    std::net::SocketAddr,
-    tokio::task::JoinHandle<()>,
-    reqwest::Client,
-) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, Router::new().route("/{id}/{ms}", get(reply)))
-            .await
-            .unwrap();
-    });
-    let client = reqwest::Client::builder()
-        .http1_only()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .pool_max_idle_per_host(slots)
-        .build()
-        .unwrap();
-    (addr, server, client)
-}
-
 #[tokio::main(worker_threads = 4)]
 async fn main() {
     if env::args().nth(1).as_deref() == Some("outage") {
-        return outage::run(&env::args().nth(2).unwrap()).await;
+        return outage::run(&env::args().nth(2).unwrap(), |_, _, _| {
+            std::future::ready(Ok(()))
+        })
+        .await;
     }
     let slots: usize = env::args().nth(1).unwrap().parse().unwrap();
     assert!(matches!(slots, 64 | 256 | 1024 | 4096 | 6144));

@@ -98,7 +98,11 @@ fn record(rows: &mut Rows, row: ResultRow) {
     }
 }
 
-pub(super) async fn run(mode: &str) {
+pub(super) async fn run<F, Fut>(mode: &str, verify: F)
+where
+    F: Fn(usize, u32, Instant) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<(), ()>> + Send + 'static,
+{
     let mut policy = matches!(mode, "short" | "dynamic" | "pressure").then(|| Governor::new(mode));
     let split = match mode {
         "shared" => false,
@@ -116,7 +120,8 @@ pub(super) async fn run(mode: &str) {
             (start + due(i)).elapsed().as_micros() as u64,
             Ordering::Relaxed,
         );
-        let (_, ms) = trace(i);
+        let (tenant, ms) = trace(i);
+        let verify = verify.clone();
         let client = client.clone();
         async move {
             let response = client
@@ -134,6 +139,8 @@ pub(super) async fn run(mode: &str) {
                 let mut expected = [0; 256];
                 expected[..4].copy_from_slice(&id.to_le_bytes());
                 assert_eq!(&body[..], expected);
+                let value = u32::from_le_bytes(body[..4].try_into().unwrap());
+                verify(tenant, value, start + due(i) + LIMIT).await?;
             }
             // Return the verified ID for both response classes. Only 200s
             // count as successful completions in record().

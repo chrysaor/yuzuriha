@@ -13,6 +13,6 @@ serde_json = "1"
 axum = { version = "0.8", default-features = false, features = ["http1","tokio"] }
 flate2 = "1"
 reqwest = { version = "0.13", default-features = false }
-tokio = { version = "1.47",features = ["rt-multi-thread","net","time","sync","macros"] }
+tokio = { version = "1.47",features = ["rt-multi-thread","net","time","sync","macros","test-util"] }
 yuzuriha = { path = "../.." }
 yuzuriha-engine = { path = "../../engine" }

@@ -4,7 +4,7 @@ set -eu
 test "$(ulimit -n)" -ge 16384
 rss=$(mktemp)
 trap 'rm -f "$rss"' EXIT
-if [ "${1:-sweep}" = outage ] || [ "${1:-sweep}" = governor ]; then
+if [ "${1:-sweep}" = outage ] || [ "${1:-sweep}" = governor ] || [ "${1:-sweep}" = compute ]; then
     test "$(ulimit -n)" -ge 32768
     echo 'run,mode,tenant,phase,delivered_s,min_second,ok,rejected,expired,http503,errors,dispatched,lag99_us,dispatch99_us,reply99_us,seconds,rss_kib'
     run=0
@@ -12,9 +12,17 @@ if [ "${1:-sweep}" = outage ] || [ "${1:-sweep}" = governor ]; then
     if [ "$1" = governor ]; then
         modes="isolated short dynamic pressure short pressure isolated dynamic pressure dynamic short isolated"
     fi
+    if [ "$1" = compute ]; then
+        modes="http single batch single batch http batch http single"
+    fi
     for mode in $modes; do
         run=$((run+1))
-        rows=$(/usr/bin/time -f '%M' -o "$rss" bench/target/release/queue_http outage "$mode")
+        if [ "$1" = compute ]; then
+            rows=$(/usr/bin/time -f '%M' -o "$rss" engine/target/release/examples/compute "$mode")
+            rows=$(printf '%s\n' "$rows" | sed "s/^short,/$mode,/")
+        else
+            rows=$(/usr/bin/time -f '%M' -o "$rss" bench/target/release/queue_http outage "$mode")
+        fi
         printf '%s\n' "$rows" | awk -v run="$run" -v rss="$(cat "$rss")" '{ print run "," $0 "," rss } END { if (NR != 4) exit 1 }'
     done
     exit 0

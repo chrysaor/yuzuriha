@@ -123,3 +123,51 @@ participant,revision,implementation,order,platform,versions,cache,setup_s,build_
 
 No independent participant results have been collected here. Test
 duration cannot substitute for human setup or recovery time.
+
+## Postprocess HTTP replies in native V8
+
+Choose `compute` in the Queue HTTP measurements workflow or run on Linux
+with GNU time, the repository toolchain and the [engine prerequisites](../../engine/README.md).
+
+```sh
+ulimit -Sn 32768
+cargo build --release --locked --manifest-path bench/broker/Cargo.toml --target-dir engine/target --example compute
+sh bench/queue/sweep.sh compute > results.csv
+```
+
+Use only the compiled-in [reviewed actor](examples/compute.ts) and the
+synthetic [outage trace](../queue/README.md). No uploads, credentials or
+V8 tool grants. The Rust host calls the loopback HTTP service, verifies
+the 256-byte response and passes its decoded integer to TypeScript.
+Each value undergoes 64 modular arithmetic steps. Rust checks the entire
+output vector in order before acknowledging any item. The original
+two-second deadline includes HTTP, queueing, execution and verification.
+HTTP 503 responses never count as successes or enter V8.
+
+Each process uses four Tokio threads for the fixed short AdaptivePool
+configuration (6,144 and 2,048 slots, 256 healthy waiters, no peer
+backlog). A separate synchronous owner prepares the TypeScript source
+once outside the timed path. Each turn creates a fresh V8 isolate.
+Run each mode three times in rotated order.
+
+- `http` skips the actor after HTTP verification.
+- `single` runs one actor turn per accepted computation.
+- `batch` gathers up to 256 items, waiting until 16 ms after the first
+  enqueue at most. Split by tenant before execution, process the first
+  tenant first, and use the earliest live deadline per group. One late
+  turn can fail the whole group. Only independent, batch-compatible
+  operations are represented.
+
+Both compute modes share one bounded 256-entry handoff queue across
+tenants. A full queue fails immediately. Pending replies are discarded
+on cancellation. The host holds the pool slot through postprocessing.
+An unexpected engine error or incorrect output invalidates the run.
+The shared owner and process provide no hostile-code isolation.
+
+Check every aligned healthy second against 10,000 timely verified
+**items**, separately from V8 turns. Each measured run has 10 seconds
+of peer faults and 8 seconds of recovery following 4 seconds of warmup.
+See the outage CSV definitions. Errors include failed handoffs. The
+additional stderr record `compute,mode,turns,verified,largest_group,late_turns,full`
+includes warmup and drain. Verified counts can include items whose
+caller has already left. Peak process RSS includes the entire fixture.

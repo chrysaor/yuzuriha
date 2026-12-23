@@ -99,6 +99,7 @@ broker-node-check:
 	node --test bench/broker/tests/node.mjs
 
 broker-rust-check:
+	cargo test --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked --example compute
 	cargo fmt --manifest-path bench/broker/Cargo.toml --check
 	cargo clippy --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked --all-targets -- -D warnings
 	cargo test --manifest-path bench/broker/Cargo.toml --target-dir engine/target --locked -- --show-output
