@@ -370,6 +370,10 @@ For each of 64 and 2048 steps, compare baseline, drain, drain, baseline
 on verified HTTPS without prewarming. Use the same four CPUs, 2048 MiB,
 8192 slots, 256 queue entries, 8448 outstanding jobs and #42 trace.
 
+Use `profile-pressure` for the same four-run comparison at 8192 steps.
+The heavier calculation increases both TypeScript and Rust verification
+cost while keeping the same CPU quota, memory limit and arrival schedule.
+
 Both drivers collect ready results before admission. The drain variant
 also collects completions while waiting for the next scheduled arrival.
 It stops at the scheduled time. Collection can affect driver pacing.

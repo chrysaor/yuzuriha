@@ -40,9 +40,14 @@ measure() {
             failed=1
         }
 }
-if [ "$scenario" = profile-prime ] || [ "$scenario" = profile-drain ]; then
-    variant=https-${scenario#profile-}
-    for steps in 64 2048; do
+case "$scenario" in
+    profile-prime) variant=https-prime; set -- 64 2048 ;;
+    profile-drain) variant=https-drain; set -- 64 2048 ;;
+    profile-pressure) variant=https-drain; set -- 8192 ;;
+    *) variant= ;;
+esac
+if [ -n "$variant" ]; then
+    for steps do
         measure https "$steps" 2048
         measure "$variant" "$steps" 2048
         measure "$variant" "$steps" 2048
