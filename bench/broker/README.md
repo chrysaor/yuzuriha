@@ -449,3 +449,36 @@ A dropped handler can also reflect a disconnected client. Subsequent
 requests include concurrent streams. An opened connection may receive
 no requests. Compare these counts with peer and healthy results before
 attributing connection changes to timeouts.
+
+### Tenant pools with HTTP/2 stream limits
+
+Choose `profile-streams` in Queue HTTP measurements or run
+`sh bench/broker/profile.sh profile-streams` after the release build.
+Run the shared 8192-stream reference, isolated 100, 250 and 500 stream
+cases, then reverse the order. Each fresh container uses the same
+16 tenants, 8192 TypeScript steps, affine check, baseline collection,
+four CPUs and 2048 MiB as the TLS reuse experiment.
+
+The isolated cases set the server SETTINGS limit and configure the
+client with the same known limit per connection. Each tenant has its
+own TLS session cache, synthetic bearer value and independent HTTP/2
+clients. The server checks the credential against the scheduled request
+ID and binds each connection to its first valid identity. Any mismatch
+fails the sweep. The shared reference has no credential check. This
+comparison includes both isolation overhead and the stream limit.
+
+Each request reserves a stream on the first client with room. Clients
+are initialized on demand and retained through drain. The client budget
+is the tenant concurrency cap divided by the stream limit, rounded up.
+Tenant 0 has 6144 slots and at most 62, 25 or 13 clients respectively.
+The other 15 tenants share 2048 slots. A reservation covers body collection
+and releases on drop, including cancellation. The scheduler still bounds
+total admission. No retry or additional waiting queue is introduced.
+
+Each `pool` row lists tenant, stream limit, client budget, initialized
+clients and highest simultaneous reservations on one client. The run
+checks the limit and zero outstanding reservations after drain. Compare
+with the TLS counters for actual connections, including replacements.
+This loopback fixture uses synthetic identities and stable SETTINGS.
+It does not test real credentials, rotation, changing peer limits,
+idle eviction or wide-area network behavior.

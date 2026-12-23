@@ -1,4 +1,5 @@
 //! Loopback HTTP/1.1 and verified TLS with optional HTTP/2 multiplexing.
+use super::pools::{self, Pools};
 use axum::body::Bytes;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::{
@@ -26,6 +27,7 @@ use tokio_rustls::{
 #[derive(Default)]
 pub struct Connections {
     pub opened: AtomicUsize,
+    pub denied: AtomicUsize,
     handshake_ns: AtomicU64,
     failed: AtomicUsize,
     first: AtomicUsize,
@@ -66,8 +68,22 @@ impl Drop for Slow {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum H2 {
+    Off,
+    Shared,
+    Isolated(usize),
+}
+
+impl H2 {
+    pub fn enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
 #[derive(Clone)]
 pub enum Transport {
+    Isolated(Arc<Pools>),
     Original(SocketAddr, reqwest::Client),
     Profile(
         SocketAddr,
@@ -94,8 +110,14 @@ impl Transport {
         slots: usize,
         tls: Option<bool>,
         prime: bool,
-        h2: bool,
+        protocol: H2,
+        tenants: usize,
     ) -> (Self, JoinHandle<()>, Arc<Connections>) {
+        let h2 = protocol.enabled();
+        let streams = match protocol {
+            H2::Isolated(limit) => limit,
+            _ => slots,
+        };
         assert!(!h2 || (tls == Some(true) && !prime));
         assert!(!prime || tls == Some(true));
         let connections = Arc::new(Connections::default());
@@ -132,19 +154,24 @@ impl Transport {
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-        let connector = HttpsConnectorBuilder::new()
-            .with_tls_config(config)
-            .https_or_http();
-        let connector = if h2 {
-            connector.enable_http2().build()
+        let transport = if let H2::Isolated(limit) = protocol {
+            Self::Isolated(Arc::new(Pools::new(addr, &config, tenants, limit)))
         } else {
-            connector.enable_http1().build()
+            let connector = HttpsConnectorBuilder::new()
+                .with_tls_config(config)
+                .https_or_http();
+            let connector = if h2 {
+                connector.enable_http2().build()
+            } else {
+                connector.enable_http1().build()
+            };
+            let client = Client::builder(TokioExecutor::new())
+                .http2_only(h2)
+                .pool_max_idle_per_host(slots)
+                .retry_canceled_requests(false)
+                .build(connector);
+            Self::Profile(addr, tls, Arc::new(client))
         };
-        let client = Client::builder(TokioExecutor::new())
-            .http2_only(h2)
-            .pool_max_idle_per_host(slots)
-            .retry_canceled_requests(false)
-            .build(connector);
         let count = connections.clone();
         let gate = Arc::new(Barrier::new(slots));
         let handle = tokio::spawn(async move {
@@ -172,12 +199,18 @@ impl Transport {
                             .fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
                         count.opened.fetch_add(1, Relaxed);
                         let used = AtomicBool::new(false);
+                        let owner = AtomicUsize::new(usize::MAX);
                         let service = service_fn(move |request: Request<Incoming>| {
                             let gate = gate.clone();
                             if used.swap(true, Relaxed) {
                                 count.reused.fetch_add(1, Relaxed);
                             } else {
                                 count.first.fetch_add(1, Relaxed);
+                            }
+                            let denied = matches!(protocol, H2::Isolated(_))
+                                && !pools::authorized(&request, tenants, &owner);
+                            if denied {
+                                count.denied.fetch_add(1, Relaxed);
                             }
                             let mut slow =
                                 Slow(request.uri().path().ends_with("/3000").then(|| {
@@ -187,6 +220,12 @@ impl Transport {
                                     count.clone()
                                 }));
                             async move {
+                                if denied {
+                                    return Ok(Response::builder()
+                                        .status(403)
+                                        .body(Full::new(Bytes::new()))
+                                        .unwrap());
+                                }
                                 if prime && request.uri().path() == "/prime" {
                                     gate.wait().await;
                                     return Ok(Response::new(Full::new(Bytes::new())));
@@ -199,7 +238,7 @@ impl Transport {
                         });
                         if h2 {
                             let _ = http2::Builder::new(TokioExecutor::new())
-                                .max_concurrent_streams(slots as u32)
+                                .max_concurrent_streams(streams as u32)
                                 .serve_connection(TokioIo::new(io), service)
                                 .await;
                         } else {
@@ -216,10 +255,9 @@ impl Transport {
                 });
             }
         });
-        let transport = Self::Profile(addr, tls, Arc::new(client));
         // Refuse a broken fixture before counting load.
         assert_eq!(
-            transport.get(0, 1).await.unwrap(),
+            transport.get(0, 0, 1).await.unwrap(),
             (200, Bytes::from(vec![0; 256]))
         );
         if prime {
@@ -262,8 +300,9 @@ impl Transport {
         }
     }
 
-    pub async fn get(&self, id: usize, ms: u64) -> Result<(u16, Bytes), ()> {
+    pub async fn get(&self, tenant: usize, id: usize, ms: u64) -> Result<(u16, Bytes), ()> {
         match self {
+            Self::Isolated(pools) => pools.get(tenant, id, ms).await,
             Self::Original(addr, client) => {
                 let response = client
                     .get(format!("http://{addr}/{id}/{ms}"))
@@ -299,13 +338,13 @@ impl Transport {
 #[ignore = "requires ephemeral loopback certificates and a local listener"]
 async fn verified_transport() {
     for (tls, prime) in [(false, false), (true, false), (true, true)] {
-        let (transport, server, count) = Transport::start(2, Some(tls), prime, false).await;
+        let (transport, server, count) = Transport::start(2, Some(tls), prime, H2::Off, 2).await;
         let initial = count.opened.load(Relaxed);
         assert_eq!(initial, if prime { 2 } else { 1 });
-        let (code, body) = transport.get(42, 1).await.unwrap();
+        let (code, body) = transport.get(0, 42, 1).await.unwrap();
         assert_eq!(code, 200);
         assert_eq!(&body[..4], 42u32.to_le_bytes());
-        assert_eq!(transport.get(1, 0).await.unwrap(), (503, Bytes::new()));
+        assert_eq!(transport.get(0, 1, 0).await.unwrap(), (503, Bytes::new()));
         assert_eq!(count.opened.load(Relaxed), initial);
         server.abort();
     }
@@ -314,25 +353,59 @@ async fn verified_transport() {
 #[tokio::test]
 #[ignore = "requires ephemeral loopback certificates and a local listener"]
 async fn verified_transport_h2_cancellation_reuses_connection() {
-    let (transport, server, count) = Transport::start(2, Some(true), false, true).await;
+    let (transport, server, count) = Transport::start(2, Some(true), false, H2::Shared, 2).await;
     tokio::time::timeout(Duration::from_secs(2), async {
         let slow = tokio::spawn({
             let client = transport.clone();
-            async move { client.get(1, 3000).await }
+            async move { client.get(0, 1, 3000).await }
         });
         count.received.notified().await;
         // The other stream must progress before cancelling the slow request.
-        assert_eq!(transport.get(2, 0).await.unwrap(), (503, Bytes::new()));
+        assert_eq!(transport.get(0, 2, 0).await.unwrap(), (503, Bytes::new()));
         slow.abort();
         assert!(slow.await.unwrap_err().is_cancelled());
         count.dropped.notified().await;
-        let (status, body) = transport.get(42, 1).await.unwrap();
+        let (status, body) = transport.get(0, 42, 1).await.unwrap();
         assert_eq!(status, 200);
         assert_eq!(&body[..4], 42u32.to_le_bytes());
         assert_eq!(count.opened.load(Relaxed), 1);
         assert_eq!(count.first.load(Relaxed), 1);
         assert_eq!(count.reused.load(Relaxed), 3);
         assert_eq!(count.cancelled.load(Relaxed), 1);
+    })
+    .await
+    .unwrap();
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires ephemeral loopback certificates and a local listener"]
+async fn verified_transport_isolated_growth_and_release() {
+    let (transport, server, count) =
+        Transport::start(2, Some(true), false, H2::Isolated(1), 2).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        assert_eq!(count.opened.load(Relaxed), 1);
+        let slow = tokio::spawn({
+            let client = transport.clone();
+            async move { client.get(0, 1, 3000).await }
+        });
+        count.received.notified().await;
+        assert_eq!(transport.get(0, 2, 1).await.unwrap().0, 200);
+        assert_eq!(count.opened.load(Relaxed), 2);
+        assert_eq!(transport.get(1, 3, 1).await.unwrap().0, 200);
+        assert_eq!(count.opened.load(Relaxed), 3);
+        slow.abort();
+        assert!(slow.await.unwrap_err().is_cancelled());
+        count.dropped.notified().await;
+        assert_eq!(transport.get(0, 4, 1).await.unwrap().0, 200);
+        assert_eq!(count.opened.load(Relaxed), 3);
+        assert_eq!(count.denied.load(Relaxed), 0);
+        assert_eq!(transport.get(1, 4, 1).await.unwrap().0, 403);
+        assert_eq!(count.denied.load(Relaxed), 1);
+        let Transport::Isolated(pools) = &transport else {
+            unreachable!()
+        };
+        pools.report();
     })
     .await
     .unwrap();

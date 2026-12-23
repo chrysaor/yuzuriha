@@ -42,6 +42,12 @@ measure() {
 }
 baseline=https
 case "$scenario" in
+    profile-streams)
+        for mode in https-h2 h2-100 h2-250 h2-500 h2-500 h2-250 h2-100 https-h2; do
+            measure "$mode" 8192 2048
+        done
+        exit "$failed"
+        ;;
     profile-reuse) baseline=https-affine; variant=https-h2; set -- 8192 ;;
     profile-verifier) baseline=https-timed; variant=https-affine; set -- 8192 ;;
     profile-prime) variant=https-prime; set -- 64 2048 ;;

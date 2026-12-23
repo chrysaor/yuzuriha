@@ -24,7 +24,7 @@ pub struct Probe {
     pub initial: AtomicUsize,
 }
 
-fn profile(id: usize, tenants: usize) -> (usize, u64) {
+pub(super) fn profile(id: usize, tenants: usize) -> (usize, u64) {
     let peer = id * 4 / 15;
     if (id + 1) * 4 / 15 == peer {
         return (0, 500);
@@ -45,7 +45,7 @@ fn profile(id: usize, tenants: usize) -> (usize, u64) {
     (1 + peer % peers, ms)
 }
 
-fn capacity(i: usize, n: usize) -> usize {
+pub(super) fn capacity(i: usize, n: usize) -> usize {
     if i == 0 {
         6144
     } else {
@@ -217,7 +217,7 @@ pub async fn run<F, Fut>(
     tls: Option<bool>,
     prime: bool,
     drain: bool,
-    h2: bool,
+    h2: super::transport::H2,
     verify: F,
 ) where
     F: Fn(usize, u32, Instant) -> Fut + Clone + Send + 'static,
@@ -238,7 +238,7 @@ pub async fn run<F, Fut>(
         })
         .collect();
     let pool = AdaptivePool::new(SLOTS, vec![SLOTS], cfg).unwrap();
-    let (client, server, connections) = Transport::start(SLOTS, tls, prime, h2).await;
+    let (client, server, connections) = Transport::start(SLOTS, tls, prime, h2, n).await;
     let after_setup = connections.opened.load(Relaxed);
     let mut stats: Vec<_> = (0..n)
         .map(|_| Stats {
@@ -303,7 +303,7 @@ pub async fn run<F, Fut>(
         let client = client.clone();
         let check = verify.clone();
         match pool.try_start_with_wait(tenant, 0, deadline, move |wait| async move {
-            let (status, body) = client.get(id, ms).await?;
+            let (status, body) = client.get(tenant, id, ms).await?;
             if ms == 0 {
                 assert_eq!(status, 503);
                 assert!(body.is_empty());
@@ -343,6 +343,10 @@ pub async fn run<F, Fut>(
     }
     if tls == Some(true) {
         connections.sample(seconds);
+    }
+    if let Transport::Isolated(pools) = &client {
+        pools.report();
+        assert_eq!(connections.denied.load(Relaxed), 0);
     }
     server.abort();
     let snapshot = pool.snapshot();

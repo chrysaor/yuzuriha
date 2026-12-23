@@ -9,6 +9,8 @@ mod inbox;
 mod isolate;
 #[path = "../../src/bin/queue_http/outage.rs"]
 mod outage;
+#[path = "warm/pools.rs"]
+mod pools;
 #[path = "warm/soak.rs"]
 mod soak;
 #[path = "warm/transport.rs"]
@@ -160,21 +162,28 @@ async fn handoff(
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap();
+    let h2 = match mode.as_str() {
+        "https-h2" => transport::H2::Shared,
+        "h2-100" => transport::H2::Isolated(100),
+        "h2-250" => transport::H2::Isolated(250),
+        "h2-500" => transport::H2::Isolated(500),
+        _ => transport::H2::Off,
+    };
     let limit = match mode.as_str() {
+        _ if h2.enabled() => TURNS,
         "cold" => 1,
         "warm" | "soak" | "soak-wait" | "http" | "https" | "https-prime" | "https-drain"
-        | "https-timed" | "https-affine" | "https-h2" => TURNS,
+        | "https-timed" | "https-affine" => TURNS,
         _ => {
             panic!(
-                "expected cold, warm, soak, soak-wait, http, https, https-prime, https-drain, https-timed, https-affine or https-h2"
+                "expected cold, warm, soak, soak-wait, http, https, https-prime, https-drain, https-timed, https-affine, https-h2, h2-100, h2-250 or h2-500"
             )
         }
     };
     let tls = match mode.as_str() {
+        _ if h2.enabled() => Some(true),
         "http" => Some(false),
-        "https" | "https-prime" | "https-drain" | "https-timed" | "https-affine" | "https-h2" => {
-            Some(true)
-        }
+        "https" | "https-prime" | "https-drain" | "https-timed" | "https-affine" => Some(true),
         _ => None,
     };
     let rounds = if tls.is_some() {
@@ -204,7 +213,7 @@ fn main() {
     .unwrap();
     let check = match mode.as_str() {
         "https-timed" => Check::Timed(rounds),
-        "https-affine" | "https-h2" => Check::affine(rounds),
+        _ if h2.enabled() || mode == "https-affine" => Check::affine(rounds),
         _ => Check::Reference(rounds),
     };
     let full = Arc::new((0..n).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
@@ -243,7 +252,7 @@ fn main() {
             tls,
             mode == "https-prime",
             mode == "https-drain",
-            mode == "https-h2",
+            h2,
             verify,
         ));
     } else {
