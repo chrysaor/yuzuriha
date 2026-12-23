@@ -149,3 +149,46 @@ VMM, guest allocation and safe density. Report successful replies/s, p50/p95/p99
 rejections, timeouts and recovery under slow tools, stalls and restarts.
 Publish failures, raw trials and uncertainty. A fast run cannot waive a failed
 security check.
+
+## Local ARM64 boot check
+
+[The smoke test](../verification/firecracker.sh) exercises a single reviewed
+guest on Apple Silicon. Run it from a trusted checkout shared with Colima.
+It needs Docker CLI, Colima with VZ nested virtualization, curl, shasum,
+tar and cpio. Use a dedicated, stopped profile. For initial setup only,
+create it on a supported Mac and check for the KVM device.
+
+```sh
+colima start yuzuriha --vm-type vz --nested-virtualization --cpu 4 --memory 4 --activate=false
+colima ssh --profile yuzuriha -- ls -l /dev/kvm
+colima stop yuzuriha
+```
+
+Run `make firecracker-smoke` with exclusive use of that profile. The test
+checks SHA-256 pins for [Firecracker](https://github.com/firecracker-microvm/firecracker/releases/tag/v1.19.0)
+and the [upstream CI guest kernel](https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md)
+under `target/firecracker` before starting the profile. Delete a mismatched
+cache entry and investigate upstream changes before updating any pin. The
+kernel pin records the downloaded bytes without independent provenance
+verification. Docker pulls BusyBox by ARM64 digest on first use.
+
+The script targets only `colima-yuzuriha`, removes its containers and stops
+the profile on exit. After a host crash or forced kill, check `colima list`
+and run `colima stop yuzuriha` if needed. This opt-in check is separate from
+`make verify` and CI. It exercises neither a tenant workload nor production
+jailer, broker, policy verification or cross-domain isolation.
+
+### Observed boot
+
+On an M3 Max with macOS 26.6.2, Colima 0.10.3 (4 CPUs, 4 GiB, VZ),
+Firecracker 1.19.0 booted Linux 6.1.155 with one vCPU and 128 MiB.
+The network-disabled container had one CPU, 256 MiB, no extra swap and a
+32-task limit. The guest had only a BusyBox initramfs and no block drive.
+Within the 30-second VMM timeout the test observed, in order:
+
+1. PID 1 printed `YUZURIHA_GUEST_READY`.
+2. The guest kernel reported `reboot: Power down`.
+3. Firecracker reported a clean exit. Docker returned zero without an OOM kill.
+
+The run logged cache topology, PCI option and SELinux deprecation warnings.
+The profile stopped and the original Docker context remained active.

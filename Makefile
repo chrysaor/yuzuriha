@@ -145,3 +145,7 @@ engine-cgroup-check:
 .PHONY: tenant-api
 tenant-api:
 	@cargo run --release --locked --manifest-path bench/Cargo.toml --bin tenant_api
+
+.PHONY: firecracker-smoke
+firecracker-smoke:
+	sh verification/firecracker.sh
