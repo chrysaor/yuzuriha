@@ -179,6 +179,7 @@ where
     let mut bins = [0usize; MAX_SECONDS];
     let bins = &mut bins[..seconds];
     let mut jobs = JoinSet::new();
+    let mut early_rejections = 0;
     let mut lag = Duration::ZERO;
     let start = Instant::now() + Duration::from_millis(100);
     for id in 0..(WARM + seconds) * RATE {
@@ -191,6 +192,10 @@ where
         }
         if id >= RATE * WARM {
             let offset = id - RATE * WARM;
+            // Rejections are synchronous. Split by scheduled arrival, before admission.
+            if offset == RATE * 5 {
+                early_rejections = stats[0].rejected;
+            }
             if offset.is_multiple_of(RATE * 10) {
                 sample(&probes, offset / RATE, lag);
                 lag = Duration::ZERO;
@@ -269,6 +274,13 @@ where
             s.unavailable,
             s.failed,
             s.p99()
+        );
+    }
+    if tls.is_some() {
+        println!(
+            "rejections,{},{}",
+            early_rejections,
+            stats[0].rejected - early_rejections
         );
     }
     for (minute, window) in bins.chunks(60).enumerate() {

@@ -327,7 +327,10 @@ test dependencies only. Rust repeats the TypeScript calculation to verify
 the result, so increasing the loop count adds CPU cost to both paths.
 
 Each `case` line gives transport, steps and MiB. The existing soak records
-follow. The process validates CPU quota, memory and swap limits at start
+follow. The profile writes all records to stdout. Its `rejections` row splits
+healthy tenant admission rejections by scheduled arrival in the first five
+measured seconds and the remaining seconds, excluding warmup.
+The process validates CPU quota, memory and swap limits at start
 and end. Each `cgroup` row gives stage, limit MiB, CPU and throttled
 microseconds, current and peak bytes, memory max events and OOM kills.
 Counters cover initialization, warmup, measurement and drain, including

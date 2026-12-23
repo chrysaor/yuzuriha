@@ -219,7 +219,7 @@ fn main() {
     for (tenant, task) in workers.into_iter().enumerate() {
         let n = task.join().unwrap();
         assert!(n.verified > 0);
-        eprintln!(
+        let line = format!(
             "isolate,{mode},{tenant},{},{},{},{},{},{},{}",
             n.generations,
             n.verified,
@@ -229,6 +229,11 @@ fn main() {
             n.high,
             full[tenant].load(std::sync::atomic::Ordering::Relaxed)
         );
+        if tls.is_some() {
+            println!("{line}");
+        } else {
+            eprintln!("{line}");
+        }
     }
     if let Some(mb) = memory {
         transport::counters("end", mb);
