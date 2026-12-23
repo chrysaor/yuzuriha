@@ -171,12 +171,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-**Unreleased on main.** `AdaptivePool::try_start_with_wait` measures queue
-time. This method is absent from 0.2.0. The operation
-receives `None` for immediate admission or `Some(duration)` for time from
-enqueue to slot reservation. This excludes time waiting for the executor
-after reservation. Calls that never start produce no sample.
-
 The second upstream accepts three calls across the pool and two per tenant.
 Every grant must fit the pool, tenant, upstream and tenant/upstream limits.
 Tenants below base get priority. Weights divide surplus capacity. A blocked
@@ -186,6 +180,23 @@ Run [the cancellation example](https://github.com/chrysaor/yuzuriha/blob/main/ex
 with `cargo run --example cancel` to see a waiting peer take over after a
 stalled read. See [sizing a process](https://github.com/chrysaor/yuzuriha/blob/main/docs/design.md#sizing-a-single-process)
 for a worked memory and deadline budget.
+
+### Did the request wait in the queue?
+
+**Available on main, unreleased in 0.2.0.** Run
+[`cargo run --example queue_wait`](https://github.com/chrysaor/yuzuriha/blob/main/examples/queue_wait.rs)
+from a checkout. The example pauses Tokio time and fills one slot.
+
+```text
+direct=None queued=7ms entry=18ms cancelled=1 active=0
+```
+
+`AdaptivePool::try_start_with_wait` passes `None` for a direct grant or
+`Some(duration)` for a queued grant. The surviving queued call here starts 18 ms
+after submission. It spent 7 ms queued and another 11 ms waiting to be
+polled after the pool reserved its slot. The cancelled waiter never
+starts, so it contributes no latency sample. Count cancellations and
+timeouts separately to avoid hiding overload.
 
 ### Let workers pull requests from a queue
 
@@ -256,6 +267,14 @@ under the Rust pool's admission limits, without Node.
 Untrusted scripts remain disabled. The [worker isolation checks](https://github.com/chrysaor/yuzuriha/blob/main/docs/security.md#qualification-decision-for-reviewed-fixtures)
 cover reviewed fixtures. The compiler, engine and process controls stay
 outside the Tokio crate.
+
+### Firecracker isolation experiment
+
+The [single-use V8 measurements](https://github.com/chrysaor/yuzuriha/blob/main/docs/isolation.md#one-replacement-at-a-time-2026-12-24-kst)
+compare two ways to prepare fresh isolates on one vCPU. Limiting creation
+to one replacement at a time reduced p95 but raised median latency.
+These tests use an embedded, reviewed fixture. The published crate
+does not start VMs or provide a sandbox for tenant code.
 
 ## Run the examples
 

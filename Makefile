@@ -12,6 +12,7 @@ verify: fmt clippy test doc vsock-check shift scheduler-smoke typescript-check q
 queue-check:
 	cargo test --locked --manifest-path bench/Cargo.toml --bin queue_http
 	cargo run --locked --example worker_queue
+	cargo run --locked --example queue_wait
 	cargo fmt --manifest-path bench/queue/Cargo.toml --check
 	cargo clippy --locked --manifest-path bench/queue/Cargo.toml --all-targets --all-features -- -D warnings
 	cargo test --locked --manifest-path bench/queue/Cargo.toml
