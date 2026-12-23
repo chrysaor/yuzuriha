@@ -1,6 +1,12 @@
 name: Queue HTTP measurements
 on:
   workflow_dispatch:
+    inputs:
+      scenario:
+        type: choice
+        options: [sweep, outage]
+        default: sweep
+        required: true
 
 permissions:
   contents: read
@@ -16,6 +22,8 @@ jobs:
       - run: rustup toolchain install
       - run: cargo build --release --locked --manifest-path bench/Cargo.toml --bin queue_http
       - name: Measure sequential loopback cases
+        env:
+          SCENARIO: ${{ inputs.scenario }}
         run: |
           ulimit -Sn 32768
           rustc -Vv
@@ -25,7 +33,7 @@ jobs:
           for limit in /sys/fs/cgroup/{cpu.max,memory.max}; do
             if test -r "$limit"; then echo "$limit $(cat "$limit")"; fi
           done
-          sh bench/queue/sweep.sh | tee results.csv
+          sh bench/queue/sweep.sh "$SCENARIO" | tee results.csv
           {
             echo '### Queue HTTP measurements'
             echo '~~~csv'

@@ -1,6 +1,8 @@
 //! Open-loop load against the Wait example. Loopback only.
 #[path = "../../../examples/worker_queue/inbox.rs"]
 mod inbox;
+#[path = "queue_http/outage.rs"]
+mod outage;
 
 use axum::{Router, extract::Path, routing::get};
 use std::{
@@ -35,11 +37,14 @@ fn delay(profile: &str, id: u32) -> u64 {
     }
 }
 
-async fn reply(Path((id, ms)): Path<(u32, u64)>) -> Vec<u8> {
-    sleep(Duration::from_millis(ms.min(1000))).await;
+async fn reply(Path((id, ms)): Path<(u32, u64)>) -> (axum::http::StatusCode, Vec<u8>) {
+    if ms == 0 {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Vec::new());
+    }
+    sleep(Duration::from_millis(ms.min(3000))).await;
     let mut body = vec![0; 256];
     body[..4].copy_from_slice(&id.to_le_bytes());
-    body
+    (axum::http::StatusCode::OK, body)
 }
 
 fn scheduled(id: usize) -> Duration {
@@ -95,12 +100,13 @@ fn p99(values: &mut [u64]) -> u64 {
     values[(values.len() * 99).div_ceil(100) - 1]
 }
 
-#[tokio::main(worker_threads = 4)]
-async fn main() {
-    let slots: usize = env::args().nth(1).unwrap().parse().unwrap();
-    assert!(matches!(slots, 64 | 256 | 1024 | 4096 | 6144));
-    let profile = env::args().nth(2).unwrap();
-    delay(&profile, 0);
+async fn fixture(
+    slots: usize,
+) -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<()>,
+    reqwest::Client,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -116,6 +122,19 @@ async fn main() {
         .pool_max_idle_per_host(slots)
         .build()
         .unwrap();
+    (addr, server, client)
+}
+
+#[tokio::main(worker_threads = 4)]
+async fn main() {
+    if env::args().nth(1).as_deref() == Some("outage") {
+        return outage::run(&env::args().nth(2).unwrap()).await;
+    }
+    let slots: usize = env::args().nth(1).unwrap().parse().unwrap();
+    assert!(matches!(slots, 64 | 256 | 1024 | 4096 | 6144));
+    let profile = env::args().nth(2).unwrap();
+    delay(&profile, 0);
+    let (addr, server, client) = fixture(slots).await;
     let count = (WARM + SECONDS) * RATE;
     let waits: Arc<[AtomicU64]> = (0..count).map(|_| AtomicU64::new(u64::MAX)).collect();
     let measurements = waits.clone();

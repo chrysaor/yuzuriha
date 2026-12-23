@@ -95,3 +95,33 @@ two slow profiles at 4,096 and compare two runs at 6,144. At 500 ms,
   for one case. It cannot size the library alone. Offered load caps the
   observable rate. These short runs do not establish sustained production
   capacity, CPU-heavy execution costs or fairness across tenants.
+
+## Can a healthy tenant sustain 10,000/s during a peer outage?
+
+Select `outage` in the manual workflow or run `sh bench/queue/sweep.sh outage`
+after the same Linux setup with a 32,768 FD limit. Six fresh processes
+compare shared and isolated in alternating pair order. For each mode
+require at least 10,000 verified timely tenant-zero replies in **every**
+aligned second of both phases in all three runs. Report cohort losses
+for both tenants even if the completion target passes.
+
+Each process uses the same HTTP fixture and two-second deadline as above.
+Schedule 11,000/s for tenant zero at 500 ms and 4,000/s for tenant one
+at 200 ms. After four warmup seconds change tenant one's scheduled
+arrivals for ten seconds (phase 1), then restore 200 ms for eight seconds
+(phase 2). Repeat a five-request pattern of one immediate HTTP 503, one
+3 s stall and three 1.2 s waits. A stalled request may expire before
+dispatch. Recovery starts without draining the fault backlog.
+
+Both modes use 8,192 workers, 8,192 queue entries and a caller cap of
+16,384 in aggregate. Shared uses one FIFO. Isolated statically partitions
+all three budgets 3:1, with no borrowing. Both still share the runtime,
+HTTP client, server and machine. This tests queue isolation alone and
+does not change library defaults.
+
+CSV rows report per-tenant arrival outcomes including drain. A verified
+503 before deadline has its own column. Other upstream failures count as
+errors. The slash-separated completion bins count only timely verified
+200s by completion time, including carry-in across phases. The first
+recovery seconds can include work submitted during the outage. The same
+process peak RSS is repeated for all four rows of each run.
