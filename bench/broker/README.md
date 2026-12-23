@@ -394,3 +394,30 @@ more than two seconds. Ignore percentiles when the sample count is zero.
 The two bounded histograms use at most 160016 bytes of counter storage.
 Both variants pay the same instrumentation cost. Report memory peaks,
 peer results and each healthy second along with percentiles.
+
+### V8 turn and Rust verifier costs
+
+Choose `profile-verifier` in Queue HTTP measurements or run
+`sh bench/broker/profile.sh profile-verifier` after the release build.
+Use the 8192-step pressure trace above with the baseline collection
+policy, no connection prewarming and the same 4 CPUs and 2048 MiB.
+Run iterative, affine, affine, iterative in fresh containers.
+
+Both modes run every TypeScript step and check every returned value.
+For this fixture alone, the value after each step has the form
+`(a * input + b) % 1000003`. Starting with `(1, 0)`, each iteration
+updates the coefficients to `(31 * a, 31 * b + i)` modulo 1000003.
+The affine Rust verifier computes the pair once per process. Its final
+multiply and add fit in u64 for any u32 input. The iterative control
+retains the original u32 calculation for the bounded trace IDs.
+A mismatch fails the run. This optimization applies only to the test
+oracle and makes no assumption about general user code.
+
+Each `cost` row gives tenant, checked outputs, total V8 turn nanoseconds
+and total Rust result check nanoseconds. Divide each total by checked
+outputs for the mean. Both totals cover the same returned values across
+warmup, measurement and drain, including late replies. Failed turns
+without output are excluded and still follow the retirement policy.
+Turn time includes the watchdog, JSON bridge, event loop and scheduling.
+These are elapsed times with clock overhead and can overlap across
+tenants. Use the cgroup CPU delta for whole-process CPU consumption.

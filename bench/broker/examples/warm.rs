@@ -1,4 +1,6 @@
 //! Reviewed, single-item TypeScript only. One serial V8 owner per tenant.
+#[path = "warm/check.rs"]
+mod check;
 #[path = "../../src/bin/queue_http/http.rs"]
 mod http;
 #[path = "../../../examples/worker_queue/inbox.rs"]
@@ -11,6 +13,7 @@ mod outage;
 mod soak;
 #[path = "warm/transport.rs"]
 mod transport;
+use check::Check;
 use http::{LIMIT, WARM, fixture, p99};
 use isolate::{Instance, Watch};
 use std::sync::{
@@ -38,6 +41,9 @@ struct Counts {
     skipped: usize,
     heap: usize,
     high: usize,
+    checked: usize,
+    turn_ns: u128,
+    check_ns: u128,
 }
 
 async fn worker(
@@ -45,7 +51,7 @@ async fn worker(
     source: &str,
     limit: usize,
     heap_limit: usize,
-    rounds: u32,
+    check: Check,
     mut rx: mpsc::Receiver<Job>,
     ready: oneshot::Sender<Arc<soak::Probe>>,
 ) -> Counts {
@@ -74,10 +80,17 @@ async fn worker(
             probe.generation.store(counts.generations, Relaxed);
         }
         let js = instance.as_mut().unwrap();
+        let started = check.timed().then(Instant::now);
         let value = js.turn(&timer, job.value, job.deadline).await;
         if let Some(actual) = value {
-            let expected = (0..rounds).fold(job.value, |v, i| (v * 31 + i) % 1_000_003);
-            assert_eq!(actual, expected);
+            let returned = started.map(|_| Instant::now());
+            assert_eq!(actual, check.expected(job.value));
+            if let (Some(start), Some(end)) = (started, returned) {
+                let elapsed = end.elapsed();
+                counts.checked += 1;
+                counts.turn_ns += (end - start).as_nanos();
+                counts.check_ns += elapsed.as_nanos();
+            }
             let heap = js.heap();
             probe.heap.store(heap, Relaxed);
             counts.heap = counts.heap.max(heap);
@@ -149,14 +162,17 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap();
     let limit = match mode.as_str() {
         "cold" => 1,
-        "warm" | "soak" | "soak-wait" | "http" | "https" | "https-prime" | "https-drain" => TURNS,
+        "warm" | "soak" | "soak-wait" | "http" | "https" | "https-prime" | "https-drain"
+        | "https-timed" | "https-affine" => TURNS,
         _ => {
-            panic!("expected cold, warm, soak, soak-wait, http, https, https-prime or https-drain")
+            panic!(
+                "expected cold, warm, soak, soak-wait, http, https, https-prime, https-drain, https-timed or https-affine"
+            )
         }
     };
     let tls = match mode.as_str() {
         "http" => Some(false),
-        "https" | "https-prime" | "https-drain" => Some(true),
+        "https" | "https-prime" | "https-drain" | "https-timed" | "https-affine" => Some(true),
         _ => None,
     };
     let rounds = if tls.is_some() {
@@ -184,6 +200,11 @@ fn main() {
         Default::default(),
     )
     .unwrap();
+    let check = match mode.as_str() {
+        "https-timed" => Check::Timed(rounds),
+        "https-affine" => Check::affine(rounds),
+        _ => Check::Reference(rounds),
+    };
     let full = Arc::new((0..n).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
     let queue_full = full.clone();
     let mut senders = Vec::new();
@@ -197,7 +218,7 @@ fn main() {
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(worker(tenant, &source, limit, HEAP, rounds, rx, ready))
+                .block_on(worker(tenant, &source, limit, HEAP, check, rx, ready))
         }));
         probes.push(started.blocking_recv().unwrap());
         senders.push(tx);
@@ -228,6 +249,10 @@ fn main() {
     for (tenant, task) in workers.into_iter().enumerate() {
         let n = task.join().unwrap();
         assert!(n.verified > 0);
+        if check.timed() {
+            assert!(n.checked >= n.verified && n.checked <= n.verified + n.retired);
+            println!("cost,{tenant},{},{},{}", n.checked, n.turn_ns, n.check_ns);
+        }
         let line = format!(
             "isolate,{mode},{tenant},{},{},{},{},{},{},{}",
             n.generations,
@@ -344,7 +369,7 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(worker(0, &source, 2, HEAP, 64, rx, ready))
+                .block_on(worker(0, &source, 2, HEAP, Check::Reference(64), rx, ready))
         });
         started.blocking_recv().unwrap();
         let submit = |value, ms| {
@@ -401,11 +426,12 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let counts = rt.block_on(worker(0, &source, TURNS, 1, 64, rx, ready));
+        let counts = rt.block_on(worker(0, &source, TURNS, 1, Check::affine(64), rx, ready));
         assert_eq!(
             (counts.high, counts.generations, counts.verified),
             (2, 2, 2)
         );
+        assert_eq!(counts.checked, 2);
         for reply in replies {
             reply.blocking_recv().unwrap();
         }

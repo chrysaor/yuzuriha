@@ -4,7 +4,7 @@ on:
     inputs:
       scenario:
         type: choice
-        options: [sweep, outage, governor, compute, warm, soak, soak-wait, profile, profile-prime, profile-drain, profile-pressure]
+        options: [sweep, outage, governor, compute, warm, soak, soak-wait, profile, profile-prime, profile-drain, profile-pressure, profile-verifier]
         default: sweep
         required: true
 
