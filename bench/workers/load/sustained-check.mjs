@@ -96,3 +96,4 @@ replay(rows => {
   const refusal = rows.flatMap(row => row.replies).find(reply => reply.result === 'budget');
   refusal.wait_us = -1;
 }, 1, '--linux-reserve', reserve);
+replay(() => {}, 1, '--linux-learned', readLines('linux-learned-preflight.jsonl.gz'));

@@ -1263,3 +1263,9 @@ weight 1/8. Measure elapsed microseconds during lookup only, clipped to
 Only the wait cutoff changes. The estimator sees neither the scenario
 nor future latency. It cannot learn from unfinished lookups or predict
 slow consumers. This host experiment makes no runtime API changes.
+
+The [first preflight](https://github.com/chrysaor/yuzuriha/actions/runs/51476559065)
+failed before sending any measured requests. The worker returned the
+command-line prefix on all three policy names. Keep the [failed
+handshakes](linux-learned-preflight.jsonl.gz) separate and restart the
+entire study after testing the worker protocol locally.

@@ -212,7 +212,9 @@ async fn main() {
                         && first_queue == queue =>
                 {
                     match (queue, reserve_ms) {
-                        (4, _) if two_apis => flag.as_deref().unwrap(),
+                        (4, Some(25)) if two_apis => "apiFixed",
+                        (4, None) if flag.as_deref() == Some("--apiLearned") => "apiLearned",
+                        (4, None) if two_apis => "apiBase",
                         (0, None) => "symmetric",
                         (4, None) => "symmetric4",
                         (4, Some(15)) => "reserve15",
