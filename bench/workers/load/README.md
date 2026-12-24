@@ -1607,3 +1607,50 @@ source identity, order, tenant and limits. It cannot infer internal
 lookup completion time from the later consumer acknowledgement.
 Count actual overrides separately. An arrival stream with no overrides
 does not demonstrate a benefit from the signal.
+
+### Fresh success results, 2026-12-24 KST
+
+The [ARM64 run](https://github.com/chrysaor/yuzuriha/actions/runs/51521877530)
+at `2ce7874` used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-V3
+vCPUs and 16,324,080 KiB RAM. The pinned #73 images ran on separate
+cores (service 0, generator 1) with 256 MiB each. Release fixture SHA-256
+`0b28149d6c2328bc6ad73f66721bd914e75cce0befe1206c2d0473bf0eeb8961`.
+Maximum clock offset change was 1 ms. All 60 trials completed. Local
+replay matched the runner summary byte for byte.
+
+```sh
+gzip -dc bench/workers/load/linux-fresh.jsonl.gz | node bench/workers/load/sustained.mjs --linux-fresh
+```
+
+Each arm received 100,000 arrivals. Rates, successful recovery p99 and
+final service RSS are trial medians. Final RSS does not measure peak use.
+
+| Queue | Timely/s | Delivered T0 / T1 | Rejected | Deadline | Cancelled | Recovery p99 ms | Final RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 888.33 | 47,799 / 41,751 | 7,220 | 2,373 | 857 | 27.73 | 852 |
+| Live | 885.74 | 47,367 / 41,983 | 6,793 | 2,862 | 995 | 27.99 | 860 |
+| Fresh | 885.85 | 47,347 / 41,991 | 6,801 | 2,860 | 1,001 | 27.50 | 860 |
+
+Exclude the 10,000 injected stalls and cancellations for tenant 0 when
+counting eligible calls. All deadline misses were in this injected group.
+
+| Queue | Eligible delivered | Eligible rejected | T1 stall rejections | T0 recovery deliveries |
+| --- | ---: | ---: | ---: | ---: |
+| 4 | 89,550 | 450 | 249 | 9,799 |
+| Live | 89,350 | 650 | 15 | 9,367 |
+| Fresh | 89,338 | 662 | 9 | 9,347 |
+
+No fresh signal reopened a queue in any of the 20 trials. During
+recovery, 673 tenant 0 arrivals saw the lower limit, 594 were rejected
+and 79 delivered. In each trial the generator observed the first
+success among those arrivals 3.74–23.84 ms after sending the last
+one under the lower limit. These are generator timestamps. The worker
+reported no override, so differences from liveQueue cannot be attributed
+to early reopening.
+
+Median paired delivery ratios against four were 0.99724 for live
+(95% bootstrap interval 0.99639–0.99805) and 0.99737 for fresh
+(0.99659–0.99820). Fresh against live was 0.99977 (0.99933–1.00045).
+Neither passed all criteria. Keep four as the experimental baseline.
+The trace does not establish how often a fresh success could help
+during a partial outage with more available network capacity.

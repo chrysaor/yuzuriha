@@ -160,3 +160,15 @@ replay(rows => {
   const candidate = rows.find(row => row.policy === 'liveQueue');
   delete candidate.replies[0].queue_limit;
 }, 1, '--linux-live', live);
+
+const fresh = readLines('linux-fresh.jsonl.gz');
+replay(() => {}, 0, '--linux-fresh', fresh);
+replay(rows => {
+  const candidate = rows.find(row => row.policy === 'freshQueue');
+  const reply = candidate.replies.find(r => r.id === 3000);
+  reply.reopened_by = reply.id + 1;
+}, 1, '--linux-fresh', fresh);
+replay(rows => {
+  const candidate = rows.find(row => row.policy === 'freshQueue');
+  delete candidate.replies[0].reopened_by;
+}, 1, '--linux-fresh', fresh);
