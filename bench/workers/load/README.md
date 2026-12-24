@@ -1106,3 +1106,44 @@ The queued arm failed the 5 ms clock check before warmup. Both partial
 studies remain separate from the comparison. The host was busy during
 these attempts. The clock checks identify invalid timing without
 attributing a cause.
+
+### Symmetric results, 2026-12-24 KST
+
+The [full comparison](linux-symmetric.jsonl.gz) ran on a fresh
+[GitHub ARM64 runner](https://github.com/chrysaor/yuzuriha/actions/runs/51469581239)
+(Ubuntu 24.04, Neoverse-N2, 16,324,080 KiB RAM). The
+[manual workflow](../../../.github/workflows/symmetric.yml) pins the Rust
+and Node image references, runs the identical workload and retains
+partial output on failure. Both containers have one vCPU and 256 MiB
+each, pinned to distinct virtual CPUs. Compare only within this runner.
+The Rust binary SHA-256 was
+`7f5e6afc49763e98c52d486fe55fe52234c5c369c2352826aab103821813fc0f`.
+
+All 60 trials passed with 300,000 validated replies in 20 randomized
+triples, no replacement trials and at most 1 ms calibrated clock drift.
+Local replay reproduced the runner's compact summary byte for byte.
+The table shows medians across 20 trials per configuration.
+
+| Configuration | Timely replies/s | Successful p99 ms | CPU µs/delivery | Final RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed | 753.10 | 44.05 | 54.46 | 772 |
+| Symmetric | 785.58 | 43.96 | 54.50 | 768 |
+| Symmetric + four waiting each | 838.70 | 70.22 | 53.97 | 772 |
+
+| Configuration | Tenant | Delivered | Deadline | Cancelled | Rejected |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 0 | 43,479 | 2,716 | 968 | 10,837 |
+| Fixed | 1 | 32,283 | 0 | 0 | 9,717 |
+| Symmetric | 0 | 43,137 | 2,111 | 883 | 11,869 |
+| Symmetric | 1 | 36,157 | 0 | 0 | 5,843 |
+| Symmetric + four waiting each | 0 | 42,910 | 2,541 | 874 | 11,675 |
+| Symmetric + four waiting each | 1 | 41,748 | 0 | 0 | 252 |
+
+The median paired delivery ratio versus fixed was 1.046× without
+waiting (95% bootstrap interval 1.038–1.055) and 1.114× with waiting
+(1.107–1.120). Both missed the per-tenant rule. Without waiting, all
+342 lost tenant 0 deliveries occurred in recovery. With waiting, tenant
+0 gained 39 in recovery but lost 608 during slow consumption. Median
+trial p99 admission wait including expiry was 78.51 ms for tenant 0
+and 7.81 ms for tenant 1. Identical queue capacities still yield very
+different waits. Keep library defaults unchanged.

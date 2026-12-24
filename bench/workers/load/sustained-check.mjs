@@ -73,3 +73,14 @@ replay(rows => {
 
 replay(() => {}, 1, '--linux-symmetric', readLines('linux-symmetric-pilot.jsonl.gz'));
 replay(() => {}, 1, '--linux-symmetric', readLines('linux-symmetric-repeat.jsonl.gz'));
+const symmetric = readLines('linux-symmetric.jsonl.gz');
+replay(() => {}, 0, '--linux-symmetric', symmetric);
+replay(rows => rows.pop(), 1, '--linux-symmetric', symmetric);
+replay(rows => {
+  const queued = rows.find(row => row.policy === 'symmetric4');
+  queued.activePolicy = 'queue4';
+}, 1, '--linux-symmetric', symmetric);
+replay(rows => {
+  const queued = rows.find(row => row.policy === 'symmetric4');
+  queued.replies[0].wait_us = -1;
+}, 1, '--linux-symmetric', symmetric);
