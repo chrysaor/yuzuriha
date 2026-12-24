@@ -58,7 +58,14 @@ export function checkSamples(samples) {
 
 export const apiPolicies = ['apiBase', 'apiFixed', 'apiLearned'];
 export const splitPolicies = ['apiBase', 'split16', 'split32'];
-export const usesQueue = policy => [...apiPolicies, ...splitPolicies, 'reserve15', 'reserve45', 'symmetric4', 'queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
+// Network capacity, queues 0 and 1, then result slots per tenant.
+export const stallLimits = new Map([
+  ['split16', '16 4 4 32'],
+  ['peerWait16', '16 4 16 32'],
+  ['split2048', '2048 4 4 2052'],
+]);
+export const noReserve = policy => splitPolicies.includes(policy) || stallLimits.has(policy);
+export const usesQueue = policy => noReserve(policy) || [...apiPolicies, 'reserve15', 'reserve45', 'symmetric4', 'queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
 
 export function profile(flag) {
   switch (flag) {
@@ -77,6 +84,9 @@ export function profile(flag) {
       return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
+    case '--linux-stalls':
+      return { service: 'adaptive', selected: [...stallLimits.keys()], interval: 1,
+        limited: true, rounds: 20, phaseCount: 1000, linux: true };
     case '--linux-split':
       return { service: 'adaptive', selected: splitPolicies, interval: 1,
         limited: true, rounds: 20, phaseCount: 1000, linux: true };

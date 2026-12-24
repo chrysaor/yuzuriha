@@ -1374,3 +1374,33 @@ Compared with split16, admitting more work yielded 40 more timely replies,
 1,810 more deadlines and 627 more cancellations. The paired delivery
 ratio against split16 was 0.99994 (0.99934–1.00094). Prefer split16 for
 this workload. These results do not establish a universal pool size.
+
+## Healthy tenant during stalls
+
+For #71 run `make load-linux-stalls > target/stalls.jsonl` followed by
+`node bench/workers/load/sustained.mjs --linux-stalls < target/stalls.jsonl`.
+Repeat the #70 trace in 20 randomized blocks with the same 100 ms deadline,
+separate CPU and network grants, 5 and 20 ms simulated APIs, four waiters
+for tenant 0 and a 50 ms borrowing threshold. Each worker reports its
+limits before traffic. Replay checks them and reports each tenant by phase.
+
+| Arm | Network slots | Tenant 1 queue | Fixed-size results per tenant |
+| --- | ---: | ---: | ---: |
+| split16 | 16 | 4 | 32 |
+| peerWait16 | 16 | 16 | 32 |
+| split2048 | 2,048 | 4 | 2,052 |
+
+Tenant 1 is the healthy peer. In the stall phase all 10,000 tenant 0
+requests across the 20 trials either stall indefinitely or request
+cancellation after dispatch. They cannot deliver a successful response.
+The injected fault follows the tenant across both APIs. It does not
+model an outage of one shared API. A larger peer queue is configured
+in advance, without inspecting the outcome of individual requests.
+
+Favor peerWait16 only if tenant 1 rejections fall, total rejections
+and deadlines do not increase, neither tenant loses timely deliveries
+and the lower 95% paired delivery ratio bound is at least 0.99.
+The wide arm is diagnostic. It also raises the result limit to cover a
+full pool plus four queued calls per tenant. At 1,000 arrivals/s only
+100 arrivals are scheduled per deadline window. This cannot measure
+capacity at saturation of 2,048 slots.

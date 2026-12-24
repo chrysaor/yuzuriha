@@ -5,14 +5,15 @@ import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { checkRun, checkLimits } from './limited.mjs';
 import { median, pairedRatio } from './paired.mjs';
-import { profile, modes, phases, trace, summarize } from './trace.mjs';
+import { stallLimits, profile, modes, phases, trace, summarize } from './trace.mjs';
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+assert.ok(['--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
 const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
 const reserve = flag === '--linux-reserve' || flag === '--linux-learned';
-const split = flag === '--linux-split';
+const stalls = flag === '--linux-stalls';
+const split = stalls || flag === '--linux-split';
 const byTenant = split || reserve || flag === '--linux-peer' || flag === '--linux-symmetric';
 const jobs = trace(phaseCount, interval);
 const arms = selected ?? modes;
@@ -52,6 +53,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(row.generator, undefined);
     }
     validateTrial(row, jobs);
+    if (stalls) {
+      assert.equal(row.limits, stallLimits.get(row.policy));
+      record.tenantPhases = [0, 1].map(tenant => Object.fromEntries(phases.map(phase => {
+        const matches = job => job.tenant === tenant && job.phase === phase;
+        return [phase, summarize(jobs.filter(matches), replies.filter(r => matches(jobs[r.id])))];
+      })));
+    }
     if (split || flag === '--linux-learned') {
       record.apis = [0, 1].map(api => {
         const routed = job => Math.floor(job.id / 8) % 2 === api;
@@ -142,11 +150,16 @@ if (process.exitCode) {
     for (const name of [direct, queued]) {
       const ratio = pairedRatio(groups.get(name), baseline);
       const candidate = totals.get(name);
+      if (stalls && name === 'split2048') {
+        console.error(name + ' / ' + reference, JSON.stringify({ ratio, diagnostic: true }));
+        continue;
+      }
       console.error(name + ' / ' + reference, JSON.stringify({
         ratio,
         meetsCriteria: ratio !== null && ratio.ci95[0] >= .99 &&
           (split ? candidate.outcomes.deadline <= fixed.outcomes.deadline &&
-            candidate.outcomes.rejected < fixed.outcomes.rejected :
+            (stalls ? candidate.tenants[1].rejected < fixed.tenants[1].rejected :
+              candidate.outcomes.rejected < fixed.outcomes.rejected) :
             candidate.outcomes.deadline < fixed.outcomes.deadline) &&
           candidate.outcomes.rejected + (reserve ? candidate.outcomes.deadline : 0) <=
             fixed.outcomes.rejected + (reserve ? fixed.outcomes.deadline : 0) &&

@@ -39,6 +39,10 @@ Tokio is the only direct runtime dependency. Yuzuriha enables just
 
 <img src="https://raw.githubusercontent.com/chrysaor/yuzuriha/main/docs/assets/handoff.svg" width="800" alt="A releases 776 slots twice. B grows from 248 to 1,024 to 1,800 active calls, while its queue falls from 1,552 to 776 to zero.">
 
+The host chooses the pool limit. This example sets it to 2,048 outbound
+calls. The 16-slot load tests deliberately induce contention at 1,000
+arrivals/s. Neither value is a library default or a CPU count.
+
 Each tenant has a base of 1,024 slots. B can borrow beyond its base once
 A has no waiting work. Run [the handoff example](https://github.com/chrysaor/yuzuriha/blob/main/examples/shift.rs)
 from a checkout with `cargo run --example shift`. Local signals control

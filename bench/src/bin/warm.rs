@@ -125,9 +125,12 @@ async fn main() {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
     let flag = std::env::args().nth(2);
-    let split = matches!(flag.as_deref(), Some("--split16" | "--split32"));
+    let split = matches!(
+        flag.as_deref(),
+        Some("--split16" | "--split32" | "--peerWait16" | "--split2048")
+    );
     let cpu = Arc::new(Semaphore::new(1));
-    let results = [Arc::new(Semaphore::new(32)), Arc::new(Semaphore::new(32))];
+
     let two_apis = split
         || matches!(
             flag.as_deref(),
@@ -144,12 +147,16 @@ async fn main() {
         || reserve_ms.is_some()
         || matches!(flag.as_deref(), Some("--symmetric" | "--symmetric4"));
     let cap = match flag.as_deref() {
+        Some("--split2048") => 2048,
         Some("--split32") => 32,
         _ if symmetric => 16,
         Some("--slots16" | "--dynamic16" | "--peer16x8") if mode == "adaptive" => 16,
         _ => 8,
     };
+    let result_limit = if cap == 2048 { cap + 4 } else { 32 };
+    let results = [(); 2].map(|_| Arc::new(Semaphore::new(result_limit)));
     let queue = match flag.as_deref() {
+        Some("--peerWait16") => 16,
         _ if two_apis || reserve_ms.is_some() => 4,
         Some("--queue4" | "--symmetric4") => 4,
         Some("--queue8" | "--peer8" | "--peer16x8") => 8,
@@ -184,6 +191,9 @@ async fn main() {
     if matches!(flag.as_deref(), Some("--peer8" | "--peer16x8")) {
         first.queue = 0;
     }
+    if flag.as_deref() == Some("--peerWait16") {
+        first.queue = 4;
+    }
     let first_queue = first.queue;
     if guard {
         first.max = cap / 2;
@@ -211,15 +221,21 @@ async fn main() {
             line = lines.next_line() => line.unwrap(),
         };
         let Some(line) = line else { break };
+        if line == "limits" && split {
+            println!("{cap} {first_queue} {queue} {result_limit}");
+            continue;
+        }
         if line == "policy" && mode == "adaptive" {
             let active = match policy {
                 TenantPolicy::Dynamic { slow_after }
                     if (cap == 16 || split)
                         && slow_after == Duration::from_millis(50)
                         && peer_policy == policy
-                        && first_queue == queue =>
+                        && (first_queue == queue || (split && first_queue == 4)) =>
                 {
                     match (queue, reserve_ms) {
+                        (16, None) if split && cap == 16 && first_queue == 4 => "peerWait16",
+                        (4, None) if split && cap == 2048 => "split2048",
                         (4, None) if split && cap == 32 => "split32",
                         (4, None) if split => "split16",
                         (4, Some(25)) if two_apis => "apiFixed",
@@ -387,7 +403,11 @@ async fn main() {
         result.unwrap();
     }
     assert_eq!(cpu.available_permits(), 1);
-    assert!(results.iter().all(|r| r.available_permits() == 32));
+    assert!(
+        results
+            .iter()
+            .all(|r| r.available_permits() == result_limit)
+    );
     assert_eq!(pool.snapshot().active, 0);
     assert_eq!(pool.snapshot().queued, [0, 0]);
     assert_eq!(slots.available_permits(), cap);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { apiPolicies, splitPolicies, usesQueue } from './trace.mjs';
+import { apiPolicies, noReserve, stallLimits, usesQueue } from './trace.mjs';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { checkClocks, container } from './limited.mjs';
@@ -24,7 +24,7 @@ export async function linuxTrial(row) {
     driver?.child.kill('SIGKILL');
   }, row.count * 5 * row.interval + 15_000);
   try {
-    const protocol = apiPolicies.includes(row.policy) || splitPolicies.includes(row.policy) ? 'api' : usesQueue(row.policy) ? 'queued' : 'direct';
+    const protocol = apiPolicies.includes(row.policy) || noReserve(row.policy) ? 'api' : usesQueue(row.policy) ? 'queued' : 'direct';
     driver = start('generator', generator, [String(row.count), String(row.interval), protocol], 1);
     assert.equal((await service.lines.next()).value, 'ready');
     assert.equal((await driver.lines.next()).value, 'generator-ready');
@@ -32,6 +32,11 @@ export async function linuxTrial(row) {
       service.child.stdin.write('policy\n');
       row.activePolicy = (await service.lines.next()).value;
       assert.equal(row.activePolicy, row.policy);
+    }
+    if (stallLimits.has(row.policy)) {
+      service.child.stdin.write('limits\n');
+      row.limits = (await service.lines.next()).value;
+      assert.equal(row.limits, stallLimits.get(row.policy));
     }
     row.before = service.sample();
     generator.before = driver.sample();
