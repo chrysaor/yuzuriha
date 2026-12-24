@@ -1,14 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-24
 
 - Add `AdaptivePool::with_upstream_policies` and `upstream_limit` for
   fixed and latency-controlled concurrency per dependency. Existing
   constructors retain fixed upstream limits.
-
 - Add opt-in `circuit::Breaker` admission with a single recovery probe,
   explicit outcome reporting, and bounded FIFO waiting per upstream and
   tenant. Existing pools and runtime dependencies are unchanged.
+- Set `yuzuriha = "0.3.0"` in Cargo.toml to upgrade from 0.2.x. Both new
+  policies are opt-in. Rust 1.85 and Tokio 1.47 remain supported. Use
+  `cargo run --example upstream_limits` to see growth and recovery.
+  The benchmark host's latency-based probe wait remains experimental.
 
 ## 0.2.1 — 2026-12-24
 

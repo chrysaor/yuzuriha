@@ -16,7 +16,7 @@ loss of availability even if it requires unusual timing.
 ## Support and response
 
 The maintainer (`@chrysaor`) triages reports against main and the latest
-0.2.x patch release. Update to the latest patch for security fixes.
+patch of the most recently published minor series. Update to the latest patch for security fixes.
 For each report, the maintainer assesses severity, identifies
 affected versions, coordinates a private fix and regression test, and agrees
 on disclosure timing with the reporter. Publish a security advisory and

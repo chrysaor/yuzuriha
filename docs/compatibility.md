@@ -4,6 +4,15 @@
 tracks the policy API and upgrade checks. The existing constructors keep
 fixed limits. Independent integration feedback remains open.
 
+## Upgrading to 0.3.0
+
+Set `yuzuriha = "0.3.0"` explicitly. A 0.2.x requirement stays on that
+minor series. Existing constructors, error variants and snapshot fields
+are unchanged. Upstream concurrency control and circuit admission are
+independent opt-ins. Configure a trusted maximum for each dependency and
+drive or drop each circuit ticket. The [release record](https://github.com/chrysaor/yuzuriha/issues/81)
+covers package and consumer checks.
+
 ## Original assessment
 
 This review covers the Tokio core at
@@ -23,7 +32,9 @@ and [minimum and current consumer check](../verification/package.sh).
 | Public types | Methods, data and explicit traits |
 | --- | --- |
 | `Pool`, `Lane` | Both implement Clone and Debug and expose available(). Pool provides new, try_new, lane and try_lane. Lane provides try_start. Clones share capacity. |
-| `AdaptivePool` | Clone. Provides new, snapshot, try_start, with_policies (0.2.0) and try_start_with_wait (0.2.1). |
+| `AdaptivePool` | Clone. Provides new, snapshot, try_start, with_policies (0.2.0), try_start_with_wait (0.2.1), with_upstream_policies and upstream_limit (0.3.0). |
+| `UpstreamPolicy`, `UpstreamConfigError` | Fixed or Dynamic with min, initial, max and target. Validation identifies the upstream or wraps a pool error. |
+| `circuit` | Breaker clones share state. Policy selects Reject, DuringProbe or WhileOpen. Admission owns a Permit or Waiting ticket. Rejected describes admission failures. |
 | `Tenant` | Clone and Debug. Public base, max, weight, queue and routes. |
 | `Snapshot` | Clone, Debug, PartialEq and Eq. Public active, by_tenant, by_upstream, queued, above_base and by_route. |
 | `TenantPolicy` | New. Clone, Copy, Debug, PartialEq, Eq and Default. Fixed is the default. Dynamic takes slow_after. |
@@ -31,7 +42,7 @@ and [minimum and current consumer check](../verification/package.sh).
 | `Rejected`, `AdmissionError` | Fixed admission distinguishes Expired, LaneFull and PoolFull. Adaptive admission distinguishes Expired, UnknownRoute, Disabled, QueueFull and TicketExhausted. |
 | `Failure<E>` | Deadline or Upstream(E). Debug and equality depend on E. Display is redacted. Error requires E to implement Error + 'static and exposes the upstream source. |
 
-The four non-generic error types implement Copy, Clone, Debug, PartialEq,
+The non-generic error types implement Copy, Clone, Debug, PartialEq,
 Eq, Display and Error. Preserve exhaustive matching and struct literals.
 Review changes to auto traits as well as named implementations. Both
 try_start methods return an immediate Result containing an opaque future
@@ -58,7 +69,7 @@ a task handle detaches the task. Abort and join to establish shutdown.
   layout, queue scans, timestamp storage, exact timing, Debug output and
   benchmark results are implementation details or local observations.
 
-## Comparison and migration
+## Original 0.2.0 comparison and migration
 
 A source comparison against the published crate found unchanged fixed
 methods and error implementations. The public additions are TenantPolicy

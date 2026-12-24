@@ -52,7 +52,7 @@ completion, so you can reproduce each step without a network.
 
 ```toml
 [dependencies]
-yuzuriha = "0.2.0"
+yuzuriha = "0.3.0"
 tokio = { version = "1.47", features = ["macros", "rt", "time"] }
 ```
 
@@ -102,7 +102,7 @@ budget. Use `Pool::try_new` and `try_lane` for limits read from configuration.
 ### Choose how a tenant borrows slots
 
 Starting with 0.2.0, `AdaptivePool::with_policies` accepts a policy per
-tenant. When upgrading from 0.1.0, change the dependency to `"0.2.0"`.
+tenant. To upgrade from 0.1.x or 0.2.x, set `yuzuriha = "0.3.0"`.
 Keep `AdaptivePool::new` for the existing fixed maximum, or opt into
 `TenantPolicy::Dynamic` with a positive base and a positive age threshold.
 
@@ -131,7 +131,7 @@ queued time does not. The rule covers every route of the tenant.
 
 ### Adjust concurrency per upstream
 
-**Available on main, unreleased.** Use `AdaptivePool::with_upstream_policies`
+**Requires 0.3.0 or later.** Use `AdaptivePool::with_upstream_policies`
 to give different APIs independent limits. In this example the first API
 keeps four slots as its ceiling. The second starts at 12 and can use
 between 4 and 24 of the 32 shared slots.
@@ -246,8 +246,7 @@ occurred while lookups were stalled.
 
 ### Did the request wait in the queue?
 
-**Requires 0.2.1 or later.** For this API, set `yuzuriha = "0.2.1"`
-in your manifest. Run
+**Requires 0.2.1 or later.** Run
 [`cargo run --example queue_wait`](https://github.com/chrysaor/yuzuriha/blob/main/examples/queue_wait.rs)
 from a checkout. The example pauses Tokio time and fills one slot.
 
@@ -290,7 +289,7 @@ retain accepted jobs across restarts. The library has no database dependency.
 
 ## Protect an upstream with a circuit breaker
 
-**Available on main, unreleased.** Share one `circuit::Breaker` per
+**Requires 0.3.0 or later.** Share one `circuit::Breaker` per
 upstream across callers. Existing pools keep their current behavior.
 After three reported failures this example blocks calls for 25 ms.
 The first arrival after cooldown probes recovery. During that probe,
