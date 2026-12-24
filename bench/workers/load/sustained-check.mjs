@@ -28,14 +28,25 @@ function replay(change, expected, flag = '--limited-smoke', pilot = lines) {
     const result = run.stdout.trim().split('\n').map(line => JSON.parse(line));
     assert.equal(result.length, rows.length);
     for (const [index, record] of result.entries()) {
-      if (flag === '--linux-timed') {
+      if (flag === '--linux-swing') {
+        const injected = record.apiPhases[1].stall;
+        assert.equal(injected.rejected + injected.deadline, 496);
+        assert.equal(injected.delivered + injected.cancelled, 0);
+        assert.equal(record.apiPhases[0].stall.delivered +
+          record.apiPhases[0].stall.rejected + record.apiPhases[0].stall.deadline, 504);
+        assert.equal(record.total.cancelled, 0);
+      }
+      if (flag === '--linux-timed' || flag === '--linux-swing') {
         const held = rows[index].replies.filter(r =>
           ['holdEnd', 'probeEnd', 'resumed'].includes(r.circuit));
         const waits = held.filter(r => r.circuit !== 'resumed');
         assert.equal(record.failedWaitUs, waits.reduce((n, r) => n + r.wait_us, 0));
         assert.equal(Object.values(record.holdBudgets).reduce((a, b) => a + b, 0), held.length);
         if (record.policy === 'apiBreaker') assert.equal(held.length, 0);
-        else assert.ok(record.failedWaitUs > 0 && record.holds.resumed.delivered > 0);
+        else {
+          assert.ok(record.failedWaitUs > 0);
+          if (flag === '--linux-timed') assert.ok(record.holds.resumed.delivered > 0);
+        }
       }
       assert.match(record.sha256, /^[a-f0-9]{64}$/);
       assert.equal(record.replies, undefined);
@@ -264,3 +275,15 @@ replay(rows => {
   const trial = rows.find(row => row.policy === 'timed4');
   trial.replies.find(r => r.circuit === 'pass').hold_ms = 25;
 }, 1, '--linux-timed', timed);
+
+const swing = readLines('linux-swing.jsonl.gz');
+replay(() => {}, 0, '--linux-swing', swing);
+replay(rows => {
+  rows[0].replies.find(r => r.lookup_ms === 500).lookup_ms = 5;
+}, 1, '--linux-swing', swing);
+replay(rows => {
+  delete rows[0].replies.find(r => r.lookup_ms === 40).lookup_ms;
+}, 1, '--linux-swing', swing);
+replay(rows => {
+  rows.find(row => row.policy === 'probe4').replies.find(r => r.hold_ms).hold_ms = 45;
+}, 1, '--linux-swing', swing);

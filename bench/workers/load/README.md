@@ -1972,3 +1972,48 @@ all injected stalls and cancellations. They cannot finish within budget.
 Exclude only those calls from eligible refusals and deadline misses.
 Compare healthy outage refusals, affected recovery deliveries, recovery
 p99, and cumulative unsuccessful wait time under the #78 criteria.
+
+### Latency shift results, 2026-12-24 KST
+
+[ARM64 run 51549584100](https://github.com/chrysaor/yuzuriha/actions/runs/51549584100)
+at `7c3d0ac` used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-N2
+vCPUs and 16,324,080 KiB RAM. The service and generator used cores 0 and
+1 respectively with 256 MiB each and the pinned images. Release fixture
+SHA-256 `314213bff1e5c785e3a5742b04cd6fc56786737927fc18112ef08d26e28141a3`.
+Maximum clock offset change was 1 ms. Local replay matched the runner
+summary byte for byte across all 60 trials.
+
+```sh
+gzip -dc bench/workers/load/linux-swing.jsonl.gz | node bench/workers/load/sustained.mjs --linux-swing
+```
+
+Each arm received 100,000 arrivals. All 9,920 calls configured for 500 ms
+were rejected or reached the deadline. None of the other 90,080 requests
+missed the deadline. There were no cancellations. Rates and recovery p99
+for successful calls are trial medians.
+
+| Policy | Timely/s | Delivered T0 / T1 | Eligible rejected | 500 ms rejected | 500 ms deadline | Recovery p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 830.37 | 47,091 / 36,678 | 6,311 | 9,357 | 563 | 8.44 |
+| Fixed | 830.99 | 47,108 / 36,743 | 6,229 | 9,358 | 562 | 8.63 |
+| Estimated | 831.15 | 47,135 / 36,731 | 6,214 | 9,354 | 566 | 8.67 |
+
+| Policy | Skew refusals API 0 / 1 | Healthy outage refusals | API 1 recovery deliveries | Expired holds | Detached waiters | Resumed and delivered | Unsuccessful waiting (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 1,516 / 4,087 | 281 | 9,653 | 0 | 0 | 0 | 0 |
+| Fixed | 1,540 / 4,092 | 277 | 9,760 | 1,120 | 1,120 | 111 | 99.56 |
+| Estimated | 1,524 / 4,089 | 281 | 9,760 | 2,047 | 764 | 117 | 102.77 |
+
+Fixed waiting met the #78 gates against immediate refusal. The paired
+median delivery ratio was 1.00122 (95% bootstrap interval 1.00016–1.00179).
+The estimated policy reached the 45 ms cap on all 2,928 holds after the
+40 ms phase. Its ratio against immediate refusal was 1.00068
+(0.99978–1.00240), with three more deadlines. Against fixed waiting it
+was 1.00044 (0.99922–1.00088). It saved 15 eligible refusals but increased
+cumulative unsuccessful waiting by 3.21 s. Keep estimation in the host.
+
+For fixed waiting, 5,632 of 6,229 eligible refusals occurred during skew.
+At 40 ms per lookup, 12 API 1 slots can sustain at most 300 such lookups
+per second before overhead, below the 504 arrivals in that second.
+Half-open waiting helps recovery but cannot supply sustained capacity.
+These simulated sleeps measure admission under this trace only.
