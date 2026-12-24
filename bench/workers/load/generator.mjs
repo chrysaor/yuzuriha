@@ -41,7 +41,9 @@ try {
       const { value } = await stream.next();
       const end = performance.now() - start;
       const fields = value.split(' ');
-      assert.equal(fields.length, outage ? 5 : fresh ? 7 : live ? 6 : api ? 4 : queued ? 3 : 2);
+      const held = outage && ['probeEnd', 'holdEnd', 'resumed'].includes(fields[4]);
+      if (held && fields.length === 6) assert.match(fields[5], /^\d+$/);
+      else assert.equal(fields.length, outage ? 5 : fresh ? 7 : live ? 6 : api ? 4 : queued ? 3 : 2);
       const [id, result, wait, reserve, limit, age, source] = fields;
       assert.match(id, /^\d+$/);
       assert.match(result, /^(?:\d+|cancelled|deadline|rejected|budget)$/);
@@ -52,7 +54,8 @@ try {
         assert.match(age, /^\d+$/);
       }
       if (fresh) assert.match(source, /^\d+$/);
-      row.replies.push({ circuit: outage ? fields[4] : undefined,
+      row.replies.push({ hold_ms: held && fields.length === 6 ? Number(fields[5]) : undefined,
+        circuit: outage ? fields[4] : undefined,
         reopened_by: fresh ? Number(source) : undefined,
         queue_limit: live ? Number(limit) : undefined,
         oldest_us: live ? Number(age) : undefined, reserve_ms: api ? Number(reserve) : undefined, id: Number(id), result, end, wait_us: queued ? Number(wait) : undefined });

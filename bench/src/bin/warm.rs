@@ -207,9 +207,10 @@ async fn main() {
     let adaptive_queue = fresh || flag.as_deref() == Some("--liveQueue");
     let mut recovery: [Recovery; 2] = Default::default();
     let mut live: [LiveLookups; 2] = Default::default();
-    let probe_only = flag.as_deref() == Some("--probe4");
+    let timed = flag.as_deref() == Some("--timed4");
+    let probe_only = timed || flag.as_deref() == Some("--probe4");
     let hold_limit = match flag.as_deref() {
-        Some("--hold4" | "--probe4") => 4,
+        Some("--hold4" | "--probe4" | "--timed4") => 4,
         Some("--hold8") => 8,
         _ => 0,
     };
@@ -356,6 +357,7 @@ async fn main() {
                         (8, None) if adaptive_queue && cap == 16 && first_queue == 8 => "liveQueue",
                         (8, None) if split && cap == 16 && first_queue == 8 => "equal8",
                         (16, None) if split && cap == 16 && first_queue == 4 => "peerWait16",
+                        (4, None) if timed && api_cap == 12 => "timed4",
                         (4, None) if probe_only && api_cap == 12 => "probe4",
                         (4, None) if hold_limit == 4 && api_cap == 12 => "hold4",
                         (4, None) if hold_limit == 8 && api_cap == 12 => "hold8",
@@ -416,8 +418,10 @@ async fn main() {
         // Deterministic routing independent of outcome, tenant and scenario.
         let api = if two_apis { (id / 8) % 2 } else { 0 };
         let lookup_ms = if two_apis { [5, 20][api] } else { 10 };
-        let estimate = (flag.as_deref() == Some("--apiLearned")).then(|| estimates[api].clone());
-        let reserve_ms = estimate.as_ref().map(|e| e.reserve_ms()).or(reserve_ms);
+        let learned = flag.as_deref() == Some("--apiLearned");
+        let estimate = (learned || timed).then(|| estimates[api].clone());
+        // A hold budget never changes the pool dispatch cutoff.
+        let reserve_ms = learned.then(|| estimates[api].reserve_ms()).or(reserve_ms);
         let mut signal = None;
         let mut reopened_by = 0;
         let sample = adaptive_queue.then(|| {
@@ -444,6 +448,11 @@ async fn main() {
             permit
         } else {
             None
+        };
+        let hold_ms = if timed && waiting.is_some() {
+            estimates[api].reserve_ms()
+        } else {
+            50
         };
         let telemetry = if outage {
             let state = if now >= due {
@@ -595,7 +604,12 @@ async fn main() {
             if let Some(ticket) = waiting {
                 let pool = pool.clone();
                 jobs.spawn(async move {
-                    let until = at.min(submitted + Duration::from_millis(50));
+                    let until = at.min(submitted + Duration::from_millis(hold_ms));
+                    let budget = if probe_only {
+                        format!(" {hold_ms}")
+                    } else {
+                        String::new()
+                    };
                     let grant = match ticket.ready(until).await {
                         Ok(grant) => grant,
                         Err(reason) => {
@@ -605,13 +619,13 @@ async fn main() {
                                 "rejected"
                             };
                             println!(
-                                "{id} {result} {} 0 {reason}",
+                                "{id} {result} {} 0 {reason}{budget}",
                                 submitted.elapsed().as_micros()
                             );
                             return;
                         }
                     };
-                    let job = submit(&pool, Some(grant), " 0 resumed".to_owned());
+                    let job = submit(&pool, Some(grant), format!(" 0 resumed{budget}"));
                     drop(ticket);
                     if let Some(job) = job {
                         job.await;
@@ -759,6 +773,35 @@ mod tests {
         b.observe(Duration::from_millis(90));
         assert_eq!(b.reserve_ms(), 45);
         assert_eq!(a.reserve_ms(), 12);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hold_estimate_tracks_latency_without_extending_a_ticket() {
+        let estimate = Estimate::default();
+        estimate.observe(Duration::from_micros(1));
+        let breaker = breaker::Breaker::new(true);
+        for _ in 0..3 {
+            breaker.admit().unwrap().complete(false);
+        }
+        tokio::time::advance(Duration::from_millis(25)).await;
+        let probe = breaker.admit().unwrap();
+        let ticket = breaker.hold(0, 4).unwrap();
+        let frozen = estimate.reserve_ms();
+        let until = Instant::now() + Duration::from_millis(frozen);
+        assert_eq!(frozen, 6);
+        for _ in 0..32 {
+            estimate.observe(Duration::from_millis(80));
+        }
+        assert_eq!(estimate.reserve_ms(), 45);
+        assert_eq!(ticket.ready(until).await.err(), Some("holdEnd"));
+        assert_eq!(Instant::now(), until);
+        drop(ticket);
+        probe.complete(true);
+        assert!(breaker.is_empty());
+        for _ in 0..96 {
+            estimate.observe(Duration::from_millis(5));
+        }
+        assert_eq!(estimate.reserve_ms(), 10);
     }
 
     #[tokio::test(start_paused = true)]

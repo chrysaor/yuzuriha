@@ -6,7 +6,7 @@ export const modes = ['adaptive', 'tokio', 'node'];
 
 const breakerPolicies = ['apiShared', 'apiCap', 'apiBreaker'];
 export const holdPolicies = ['apiBreaker', 'hold4', 'hold8'];
-export const outagePolicies = [...new Set([...breakerPolicies, ...holdPolicies, 'probe4'])];
+export const outagePolicies = [...new Set([...breakerPolicies, ...holdPolicies, 'probe4', 'timed4'])];
 export const route = id => Math.floor(id / 8) % 2;
 
 export function trace(count, interval, outage = false) {
@@ -80,6 +80,7 @@ export const stallLimits = new Map([
   ['apiShared', '16 4 4 32 16'],
   ['apiCap', '16 4 4 32 12'],
   ['apiBreaker', '16 4 4 32 12'],
+  ['timed4', '16 4 4 32 12 4'],
   ['probe4', '16 4 4 32 12 4'],
   ['hold4', '16 4 4 32 12 4'],
   ['hold8', '16 4 4 32 12 8'],
@@ -104,6 +105,9 @@ export function profile(flag) {
       return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
+    case '--linux-timed':
+      return { service: 'adaptive', selected: ['apiBreaker', 'probe4', 'timed4'], interval: 1,
+        limited: true, rounds: 20, phaseCount: 1000, linux: true };
     case '--linux-probe':
       return { service: 'adaptive', selected: ['apiBreaker', 'hold4', 'probe4'], interval: 1,
         limited: true, rounds: 20, phaseCount: 1000, linux: true };

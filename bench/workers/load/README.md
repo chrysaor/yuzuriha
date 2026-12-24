@@ -1889,3 +1889,25 @@ for probe-only waiting. Probe only versus continuous was 0.99998
 p99. Neither waiting policy has demonstrated a consistent advantage
 across hosts. Continuous waiting missed the healthy API gate in #76 on
 Neoverse-V3. Keep both in the benchmark host.
+
+### Half-open waiting based on lookup latency
+
+For #78 use `make load-linux-timed > target/timed.jsonl` followed by
+`node bench/workers/load/sustained.mjs --linux-timed < target/timed.jsonl`.
+Use the #77 workload and 20 randomized triples of immediate refusal,
+fixed 50 ms probe waiting and `timed4`. Both queues retain four places
+per tenant per API. Snapshot the API's successful lookup estimate on
+arrival, before starting the waiter. The first success seeds the estimate.
+Later successes have weight 1/8 in an exponentially weighted moving
+average in whole microseconds. Round up to milliseconds, add 5 ms and
+cap at 45 ms (25 ms before any success). Exclude queue time, consumer
+acknowledgement, cancellations and unfinished lookups. The original
+deadline still applies. No dispatch reserve or retries are added.
+
+Record the selected budget on every held request. Sum observed waits
+ending in expiry or probe failure/drop across callers, excluding immediate
+refusals and resumed work. This is cumulative caller time, not wall time.
+Apply the #76 criteria against immediate refusal. To improve both measures
+over fixed waiting, require fewer eligible refusals and less cumulative
+unsuccessful waiting. This trace uses fixed simulated lookup durations
+per API. Unit tests exercise changes in latency.

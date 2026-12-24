@@ -13,7 +13,14 @@ export function validateTrial(row, jobs) {
   for (const [i, reply] of row.replies.entries()) {
     if (outagePolicies.includes(row.policy)) {
       const state = reply.circuit;
-      const probeOnly = row.policy === 'probe4';
+      const probeOnly = row.policy === 'probe4' || row.policy === 'timed4';
+      if (reply.hold_ms !== undefined || row.policy === 'timed4' &&
+          ['holdEnd', 'probeEnd', 'resumed'].includes(state)) {
+        assert.ok(probeOnly && ['holdEnd', 'probeEnd', 'resumed'].includes(state));
+        assert.ok(Number.isSafeInteger(reply.hold_ms));
+        if (row.policy === 'probe4') assert.equal(reply.hold_ms, 50);
+        else assert.ok(reply.hold_ms >= 6 && reply.hold_ms <= 45);
+      }
       assert.ok(['pass', 'expired', 'blocked', 'probe', 'probeEnd', 'full', 'holdEnd', 'resumed'].includes(state));
       if (state === 'blocked') assert.ok(probeOnly || row.policy === 'apiBreaker');
       if (state === 'probe') assert.ok(probeOnly || holdPolicies.includes(row.policy));

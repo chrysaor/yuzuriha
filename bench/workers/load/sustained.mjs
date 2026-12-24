@@ -9,11 +9,12 @@ import { route, stallLimits, profile, modes, phases, trace, summarize } from './
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--linux-hold', '--linux-probe', '--linux-breaker', '--linux-fresh', '--linux-live', '--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+assert.ok(['--linux-hold', '--linux-probe', '--linux-timed', '--linux-breaker', '--linux-fresh', '--linux-live', '--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
 const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
 const reserve = flag === '--linux-reserve' || flag === '--linux-learned';
 const equal = flag === '--linux-fresh' || flag === '--linux-live' || flag === '--linux-equal';
-const hold = flag === '--linux-hold' || flag === '--linux-probe';
+const timed = flag === '--linux-timed';
+const hold = timed || flag === '--linux-hold' || flag === '--linux-probe';
 const outage = hold || flag === '--linux-breaker';
 const stalls = outage || equal || flag === '--linux-stalls';
 const split = stalls || flag === '--linux-split';
@@ -83,11 +84,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (outage) {
       if (hold) {
         record.holds = Object.fromEntries(['full', 'holdEnd', 'resumed',
-          ...(flag === '--linux-probe' ? ['probeEnd'] : [])].map(state => {
+          ...(timed || flag === '--linux-probe' ? ['probeEnd'] : [])].map(state => {
           const subset = replies.filter(r => r.circuit === state);
           const ids = new Set(subset.map(r => r.id));
           return [state, summarize(jobs.filter(job => ids.has(job.id)), subset)];
         }));
+      }
+      if (timed) {
+        const held = replies.filter(r => ['holdEnd', 'probeEnd', 'resumed'].includes(r.circuit));
+        assert.ok(held.every(r => Number.isSafeInteger(r.hold_ms)));
+        record.holdBudgets = {};
+        record.failedWaitUs = 0;
+        for (const r of held) {
+          record.holdBudgets[r.hold_ms] = (record.holdBudgets[r.hold_ms] ?? 0) + 1;
+          if (r.circuit !== 'resumed') record.failedWaitUs += r.wait_us;
+        }
       }
       record.repliesBlocked = replies.filter(r => r.circuit === 'blocked').length;
       record.apiPhases = [0, 1].map(api => Object.fromEntries(phases.map(phase => {
@@ -156,6 +167,7 @@ if (process.exitCode) {
       if (outage) {
         const sum = (api, phase, key) => group.reduce((n, row) => n + row.apiPhases[api][phase][key], 0);
         const stats = {
+          failedWaitUs: timed ? group.reduce((n, row) => n + row.failedWaitUs, 0) : undefined,
           healthyRejected: sum(0, 'stall', 'rejected'),
           recoveryDelivered: sum(1, 'recovery', 'delivered'),
           eligibleRejected: outcomes.rejected - sum(1, 'stall', 'rejected'),
@@ -198,6 +210,9 @@ if (process.exitCode) {
       const ratio = pairedRatio(groups.get(candidate), groups.get(control));
       console.error(candidate + ' / ' + control, JSON.stringify({
         ratio,
+        jointImprovement: timed && control === 'probe4' ?
+          trial.stats.failedWaitUs < base.stats.failedWaitUs &&
+          trial.stats.eligibleRejected < base.stats.eligibleRejected : undefined,
         meetsCriteria: ratio !== null && ratio.ci95[0] >= .99 &&
           (hold ? trial.stats.healthyRejected <= base.stats.healthyRejected &&
             trial.stats.eligibleRejected < base.stats.eligibleRejected &&
