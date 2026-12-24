@@ -1308,3 +1308,28 @@ bootstrap interval 0.99452–0.99676) for fixed and 0.99528
 rose by 401 and 424 respectively. Neither policy passed. Keep both
 experimental. These synthetic timers measure a particular overload
 pattern and cannot establish production capacity.
+
+## Release network grants before consumer acknowledgement
+
+For #70 run `make load-linux-split > target/split.jsonl`, then
+`node bench/workers/load/sustained.mjs --linux-split < target/split.jsonl`.
+Use the #69 two-API workload and limits with no execution reserve.
+Run 20 randomized triples at 1,000 arrivals/s across five one-second
+phases. All phases use the original scheduled 100 ms deadline.
+
+* `apiBase` holds one of 16 network grants through consumer acknowledgement.
+* `split16` keeps the same network limits and returns the grant after the
+  complete fixed-size lookup, before the extra 30 ms consumer delay.
+* `split32` also doubles the network pool, route caps and tenant bases.
+  This changes exposure to outstanding upstream calls.
+
+Both split arms use [the example's helper](../../../examples/split/stages.rs).
+Reserve one of 32 fixed-size results per tenant before network admission
+and retain it through delivery. Count a full result budget as a rejection.
+The shared CPU permit covers only a synchronous identity operation on
+the single service thread. This measures grant lifetime under simulated
+I/O and consumer delays, not CPU-heavy processing or V8 throughput.
+Each tenant can still queue four calls. Require fewer rejections, no
+increase in deadlines, no loss of either tenant's timely deliveries
+and a paired delivery ratio lower 95% bound of at least 0.99 against
+the baseline. Report end RSS separately from peak memory.

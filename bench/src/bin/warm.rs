@@ -1,4 +1,7 @@
 //! Reviewed open-loop fixture. Only the local driver writes to stdin.
+#[path = "../../../examples/split/stages.rs"]
+mod stages;
+
 use std::{
     sync::{
         Arc, OnceLock,
@@ -122,10 +125,14 @@ async fn main() {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
     let flag = std::env::args().nth(2);
-    let two_apis = matches!(
-        flag.as_deref(),
-        Some("--apiBase" | "--apiFixed" | "--apiLearned")
-    );
+    let split = matches!(flag.as_deref(), Some("--split16" | "--split32"));
+    let cpu = Arc::new(Semaphore::new(1));
+    let results = [Arc::new(Semaphore::new(32)), Arc::new(Semaphore::new(32))];
+    let two_apis = split
+        || matches!(
+            flag.as_deref(),
+            Some("--apiBase" | "--apiFixed" | "--apiLearned")
+        );
     let estimates: [Arc<Estimate>; 2] = Default::default();
     let reserve_ms = match flag.as_deref() {
         Some("--apiFixed") => Some(25),
@@ -137,6 +144,7 @@ async fn main() {
         || reserve_ms.is_some()
         || matches!(flag.as_deref(), Some("--symmetric" | "--symmetric4"));
     let cap = match flag.as_deref() {
+        Some("--split32") => 32,
         _ if symmetric => 16,
         Some("--slots16" | "--dynamic16" | "--peer16x8") if mode == "adaptive" => 16,
         _ => 8,
@@ -206,12 +214,14 @@ async fn main() {
         if line == "policy" && mode == "adaptive" {
             let active = match policy {
                 TenantPolicy::Dynamic { slow_after }
-                    if cap == 16
+                    if (cap == 16 || split)
                         && slow_after == Duration::from_millis(50)
                         && peer_policy == policy
                         && first_queue == queue =>
                 {
                     match (queue, reserve_ms) {
+                        (4, None) if split && cap == 32 => "split32",
+                        (4, None) if split => "split16",
                         (4, Some(25)) if two_apis => "apiFixed",
                         (4, None) if flag.as_deref() == Some("--apiLearned") => "apiLearned",
                         (4, None) if two_apis => "apiBase",
@@ -281,6 +291,16 @@ async fn main() {
             println!("{id} budget 0{telemetry}");
             continue;
         }
+        let reservation = if split {
+            let Ok(slot) = results[tenant].clone().try_acquire_owned() else {
+                println!("{id} rejected{immediate}{telemetry}");
+                continue;
+            };
+            Some((slot, cpu.clone()))
+        } else {
+            None
+        };
+        let defer_ack = split && kind == "slow";
         let started = (queue > 0).then(|| Arc::new(OnceLock::new()));
         let marker = started.clone();
         let op = move || async move {
@@ -288,7 +308,13 @@ async fn main() {
                 marker.as_deref(),
                 submitted,
                 cutoff,
-                work(id, tenant, &kind, lookup_ms, estimate.as_deref()),
+                work(
+                    id,
+                    tenant,
+                    if defer_ack { "normal" } else { &kind },
+                    lookup_ms,
+                    estimate.as_deref(),
+                ),
             )
             .await
         };
@@ -296,11 +322,27 @@ async fn main() {
             match pool.try_start(tenant, api, at, op) {
                 Ok(job) => {
                     jobs.spawn(async move {
-                        let result = match cutoff {
-                            Some(end) => {
-                                run_until_started(job, started.as_deref().unwrap(), end).await
+                        let result = if let Some((slot, cpu)) = reservation {
+                            stages::finish(
+                                job,
+                                slot,
+                                &cpu,
+                                at,
+                                std::convert::identity,
+                                async move |_| {
+                                    if defer_ack {
+                                        sleep(Duration::from_millis(30)).await;
+                                    }
+                                },
+                            )
+                            .await
+                        } else {
+                            match cutoff {
+                                Some(end) => {
+                                    run_until_started(job, started.as_deref().unwrap(), end).await
+                                }
+                                None => job.await,
                             }
-                            None => job.await,
                         };
                         // A deadline may fire before dispatch or during work.
                         let wait = started.map(|marker| {
@@ -344,6 +386,8 @@ async fn main() {
     while let Some(result) = jobs.join_next().await {
         result.unwrap();
     }
+    assert_eq!(cpu.available_permits(), 1);
+    assert!(results.iter().all(|r| r.available_permits() == 32));
     assert_eq!(pool.snapshot().active, 0);
     assert_eq!(pool.snapshot().queued, [0, 0]);
     assert_eq!(slots.available_permits(), cap);

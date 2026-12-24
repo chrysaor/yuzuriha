@@ -9,10 +9,11 @@ import { profile, modes, phases, trace, summarize } from './trace.mjs';
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+assert.ok(['--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
 const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
 const reserve = flag === '--linux-reserve' || flag === '--linux-learned';
-const byTenant = reserve || flag === '--linux-peer' || flag === '--linux-symmetric';
+const split = flag === '--linux-split';
+const byTenant = split || reserve || flag === '--linux-peer' || flag === '--linux-symmetric';
 const jobs = trace(phaseCount, interval);
 const arms = selected ?? modes;
 const arm = row => selected ? row.policy : row.mode;
@@ -51,7 +52,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(row.generator, undefined);
     }
     validateTrial(row, jobs);
-    if (flag === '--linux-learned') {
+    if (split || flag === '--linux-learned') {
       record.apis = [0, 1].map(api => {
         const routed = job => Math.floor(job.id / 8) % 2 === api;
         const outcomes = replies.filter(routed);
@@ -72,7 +73,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         record.early = [0, 1].map(tenant => replies.filter(reply =>
           jobs[reply.id].tenant === tenant && reply.result === 'budget').length);
       }
-      if (reserve || row.policy === 'symmetric4') record.wait_p99_us = [0, 1].map(waitP99);
+      if (split || reserve || row.policy === 'symmetric4') record.wait_p99_us = [0, 1].map(waitP99);
       if (row.policy === 'peer16x8') record.peer_wait_p99_us = waitP99(1);
     }
     const lag = sent.map((time, i) => time - jobs[i].scheduled).sort((a, b) => a - b);
@@ -110,7 +111,7 @@ if (process.exitCode) {
         median_cpu_us_per_delivery: group.every(row => row.total.delivered > 0) ? cpu(group) : null,
         early_by_tenant: reserve ? [0, 1].map(i =>
           group.reduce((sum, row) => sum + row.early[i], 0)) : undefined,
-        median_wait_p99_us: reserve || mode === 'symmetric4'
+        median_wait_p99_us: split || reserve || mode === 'symmetric4'
           ? [0, 1].map(i => median(group.map(row => row.wait_p99_us[i]))) : undefined,
         median_peer_wait_p99_us: mode === 'peer16x8'
           ? median(group.map(row => row.peer_wait_p99_us)) : undefined,
@@ -144,7 +145,9 @@ if (process.exitCode) {
       console.error(name + ' / ' + reference, JSON.stringify({
         ratio,
         meetsCriteria: ratio !== null && ratio.ci95[0] >= .99 &&
-          candidate.outcomes.deadline < fixed.outcomes.deadline &&
+          (split ? candidate.outcomes.deadline <= fixed.outcomes.deadline &&
+            candidate.outcomes.rejected < fixed.outcomes.rejected :
+            candidate.outcomes.deadline < fixed.outcomes.deadline) &&
           candidate.outcomes.rejected + (reserve ? candidate.outcomes.deadline : 0) <=
             fixed.outcomes.rejected + (reserve ? fixed.outcomes.deadline : 0) &&
           candidate.tenants.every((tenant, i) => tenant.delivered >= fixed.tenants[i].delivered),

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { phases, summarize, usesQueue } from './trace.mjs';
+import { splitPolicies, phases, summarize, usesQueue } from './trace.mjs';
 
 // Derive the expected length and elapsed floor from the caller's fixed trace.
 export function validateTrial(row, jobs) {
@@ -14,7 +14,7 @@ export function validateTrial(row, jobs) {
       assert.ok(Number.isSafeInteger(ms) && ms >= 6 && ms <= 45);
       if (reply.id === 0) assert.equal(ms, 25);
     } else if (row.policy === 'apiFixed') assert.equal(ms, 25);
-    else if (row.policy === 'apiBase') assert.equal(ms, 0);
+    else if (splitPolicies.includes(row.policy)) assert.equal(ms, 0);
     else assert.equal(ms, undefined);
     const sent = row.sent[reply.id];
     assert.ok(Number.isFinite(sent));

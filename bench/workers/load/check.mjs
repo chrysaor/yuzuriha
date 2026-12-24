@@ -4,16 +4,16 @@ import { Admission, Waiting } from './admission.mjs';
 // Validate the entire run before publishing a phase count.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { apiPolicies, checkSamples, summarize } from './trace.mjs';
+import { apiPolicies, splitPolicies, checkSamples, summarize } from './trace.mjs';
 
 // Exercise the actual policy handshake before running container trials.
-for (const policy of apiPolicies) {
+for (const policy of new Set([...apiPolicies, ...splitPolicies])) {
   const worker = spawnSync('cargo', ['run', '--quiet', '--locked', '--manifest-path',
     'bench/Cargo.toml', '--bin', 'warm', '--', 'adaptive', '--' + policy],
     { input: 'policy\n0 0 normal 0\n', encoding: 'utf8' });
   assert.equal(worker.status, 0, worker.stderr);
   assert.deepEqual(worker.stdout.trim().split(/\r?\n/),
-    ['ready', policy, '0 deadline 0 ' + (policy === 'apiBase' ? 0 : 25)]);
+    ['ready', policy, '0 deadline 0 ' + (splitPolicies.includes(policy) ? 0 : 25)]);
 }
 
 const job = { id: 1, tenant: 1, kind: 'normal', scheduled: 10 };

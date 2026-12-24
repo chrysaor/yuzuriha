@@ -13,6 +13,8 @@ trap 'exit 1' INT TERM HUP
 mkdir -p "$work/bench/src/bin" "$work/.cargo"
 cp -R src README.md Cargo.toml "$work/"
 cp bench/Cargo.toml bench/Cargo.lock "$work/bench/"
+mkdir -p "$work/examples/split"
+cp examples/split/stages.rs "$work/examples/split/"
 cp bench/src/bin/warm.rs "$work/bench/src/bin/"
 # Cargo resolves the manifest's default-run target even for --bin warm.
 cp bench/src/main.rs "$work/bench/src/"

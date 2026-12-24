@@ -181,6 +181,20 @@ with `cargo run --example cancel` to see a waiting peer take over after a
 stalled read. See [sizing a process](https://github.com/chrysaor/yuzuriha/blob/main/docs/design.md#sizing-a-single-process)
 for a worked memory and deadline budget.
 
+### Separate I/O, processing and delivery
+
+Tokio can run other tasks while a lookup waits. A Yuzuriha grant limits
+outstanding operations and lasts until the submitted future finishes or
+is dropped. If the future waits for a slow consumer, it keeps the grant.
+
+Run [the split example](https://github.com/chrysaor/yuzuriha/blob/main/examples/split.rs)
+with `cargo run --example split`. Reserve bounded result space before
+admission. Read the full bounded body inside the grant. After it returns,
+use a separate CPU permit for short synchronous processing, then release
+that permit before awaiting the consumer. Keep the result reservation
+and original deadline through delivery. For variable-size bodies, budget
+bytes too. A CPU permit cannot preempt blocking code.
+
 ### Did the request wait in the queue?
 
 **Requires 0.2.1 or later.** For this API, set `yuzuriha = "0.2.1"`
