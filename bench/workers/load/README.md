@@ -1404,3 +1404,40 @@ The wide arm is diagnostic. It also raises the result limit to cover a
 full pool plus four queued calls per tenant. At 1,000 arrivals/s only
 100 arrivals are scheduled per deadline window. This cannot measure
 capacity at saturation of 2,048 slots.
+
+### Healthy peer results, 2026-12-24 KST
+
+The [ARM64 run](https://github.com/chrysaor/yuzuriha/actions/runs/51496767801)
+at `12b0f9b` used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-N2
+vCPUs and 16,324,080 KiB RAM. The service and generator used the pinned
+#70 images on separate cores (0 and 1), each limited to 256 MiB.
+Release fixture SHA-256
+`a95ec63f609923619e13225c7251daa92bbe200db578ae869c7bffd09480f30f`.
+Maximum clock offset change was 1 ms. All 60 trials completed and local
+replay matched the runner summary byte for byte.
+
+```sh
+gzip -dc bench/workers/load/linux-stalls.jsonl.gz | node bench/workers/load/sustained.mjs --linux-stalls
+```
+
+Each arm received 100,000 arrivals. Timely rates, successful p99 and
+final service RSS are trial medians. Final RSS does not measure peak use.
+
+| Arm | Timely/s | p99 ms | Delivered T0 / T1 | Deadline | Cancelled | Rejected T0 / T1 | Final RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| split16 | 887.68 | 53.97 | 47,774 / 41,712 | 2,371 | 849 | 7,006 / 288 | 852 |
+| peerWait16 | 887.33 | 53.95 | 47,579 / 42,000 | 2,404 | 840 | 7,177 / 0 | 856 |
+| split2048 | 892.30 | 53.81 | 48,000 / 42,000 | 7,500 | 2,500 | 0 / 0 | 848 |
+
+All 288 baseline peer rejections occurred during the stall. Increasing
+only the peer queue eliminated them, but tenant 0 recovery deliveries
+fell from 9,774 to 9,579 of 10,000. Total deadlines rose by 33.
+The median paired delivery ratio was 1.00096 (95% bootstrap interval
+0.99905–1.00292). The larger peer queue failed the adoption criteria.
+
+The wide reference delivered all 90,000 calls capable of success.
+The other 10,000 calls were deliberately stalled or cancelled. None
+was rejected. Its paired ratio against split16 was 1.00521
+(1.00445–1.00586). This workload cannot identify the smallest adequate
+pool or justify 2,048 concurrent calls to a real upstream. Keep limits
+specific to the upstream and host budget.

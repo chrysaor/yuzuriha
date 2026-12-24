@@ -30,6 +30,16 @@ function replay(change, expected, flag = '--limited-smoke', pilot = lines) {
     for (const record of result) {
       assert.match(record.sha256, /^[a-f0-9]{64}$/);
       assert.equal(record.replies, undefined);
+      if (flag === '--linux-stalls') {
+        for (const [i, phases] of record.tenantPhases.entries()) {
+          for (const key of ['delivered', 'deadline', 'cancelled', 'rejected']) {
+            assert.equal(Object.values(phases).reduce((sum, phase) => sum + phase[key], 0),
+              record.tenants[i][key]);
+          }
+        }
+        assert.equal(record.tenantPhases[0].stall.delivered, 0);
+        assert.equal(record.tenantPhases[1].stall.cancelled, 0);
+      }
       assert.ok(record.lag_max_ms >= record.lag_p99_ms);
     }
   }
@@ -116,3 +126,12 @@ replay(rows => {
   const wider = rows.find(row => row.policy === 'split32');
   wider.replies.find(r => r.result === 'rejected').result = 'budget';
 }, 1, '--linux-split', split);
+
+const stalls = readLines('linux-stalls.jsonl.gz');
+replay(() => {}, 0, '--linux-stalls', stalls);
+replay(rows => {
+  rows.find(row => row.policy === 'split2048').limits = '2048 4 4 32';
+}, 1, '--linux-stalls', stalls);
+replay(rows => {
+  delete rows.find(row => row.policy === 'peerWait16').limits;
+}, 1, '--linux-stalls', stalls);
