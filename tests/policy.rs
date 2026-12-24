@@ -149,3 +149,46 @@ async fn one_slow_route_limits_only_its_tenant_and_out_of_order_drop_is_safe() {
     drop((peer, fresh));
     assert_eq!(p.snapshot(), empty);
 }
+
+#[tokio::test(start_paused = true)]
+async fn symmetric_tenants_return_and_reborrow_idle_capacity() {
+    let threshold = Duration::from_millis(50);
+    for owner in [0, 1] {
+        let peer = 1 - owner;
+        for queue in [0, 4] {
+            let cfg = Tenant {
+                base: 8,
+                max: 16,
+                weight: 1,
+                routes: vec![16],
+                queue,
+            };
+            let policy = TenantPolicy::Dynamic {
+                slow_after: threshold,
+            };
+            let p = AdaptivePool::with_policies(16, vec![16], vec![(cfg, policy); 2]).unwrap();
+            let idle = p.snapshot();
+            let oldest = offer(&p, owner).unwrap();
+            advance(threshold - Duration::from_millis(1)).await;
+            let mut fresh: Vec<_> = (0..15).map(|_| offer(&p, owner).unwrap()).collect();
+            assert_eq!(p.snapshot().above_base[owner], 8);
+            advance(Duration::from_millis(1)).await;
+            assert_eq!(p.snapshot().active, 16);
+            fresh.truncate(7);
+            let waiting: Vec<_> = (0..queue).map(|_| offer(&p, owner).unwrap()).collect();
+            assert_eq!(p.snapshot().queued[owner], queue);
+            assert_eq!(offer(&p, owner).err(), Some(AdmissionError::QueueFull));
+            let other: Vec<_> = (0..8).map(|_| offer(&p, peer).unwrap()).collect();
+            assert_eq!(p.snapshot().by_tenant, [8, 8]);
+            drop(other);
+            assert_eq!(p.snapshot().active, 8);
+            drop(oldest);
+            assert_eq!(p.snapshot().queued[owner], 0);
+            assert_eq!(p.snapshot().by_tenant[owner], 7 + queue);
+            let borrowed: Vec<_> = (0..9 - queue).map(|_| offer(&p, owner).unwrap()).collect();
+            assert_eq!(p.snapshot().above_base[owner], 8);
+            drop((waiting, borrowed, fresh));
+            assert_eq!(p.snapshot(), idle);
+        }
+    }
+}

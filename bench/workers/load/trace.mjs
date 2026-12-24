@@ -55,7 +55,7 @@ export function checkSamples(samples) {
   }
 }
 
-export const usesQueue = policy => ['queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
+export const usesQueue = policy => ['symmetric4', 'queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
 
 export function profile(flag) {
   switch (flag) {
@@ -74,6 +74,9 @@ export function profile(flag) {
       return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
+    case '--linux-symmetric':
+      return { service: 'adaptive', selected: ['slots16', 'symmetric', 'symmetric4'], interval: 1,
+        limited: true, rounds: 20, phaseCount: 1000, linux: true };
     case '--linux-peer':
       return { service: 'adaptive', selected: ['slots16', 'dynamic16', 'peer16x8'], interval: 1,
         limited: true, rounds: 20, phaseCount: 1000, linux: true };

@@ -70,3 +70,6 @@ replay(rows => {
   const direct = rows.find(row => row.policy === 'dynamic16');
   direct.replies[0].wait_us = 0;
 }, 1, '--linux-peer', peer);
+
+replay(() => {}, 1, '--linux-symmetric', readLines('linux-symmetric-pilot.jsonl.gz'));
+replay(() => {}, 1, '--linux-symmetric', readLines('linux-symmetric-repeat.jsonl.gz'));

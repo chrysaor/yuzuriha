@@ -1060,3 +1060,49 @@ Tenant 1 gained 10,463 timely deliveries while tenant 0 lost 2,070.
 The gain mostly came from limiting borrowing. Hosts should weigh the
 cost to tenant 0 before choosing this priority arrangement. These short
 simulated I/O trials do not change any library default.
+
+## Symmetric borrowing at 16 slots
+
+[Study #67](https://github.com/chrysaor/yuzuriha/issues/67) removes the
+designated priority peer from #66. The two tenants each have an
+eight-slot base, equal weight and the same 16-slot maximum. The shared
+pool and upstream both cap active calls at 16. All three configurations
+use the [same five-phase workload](#high-load-slot-sizing-on-linux)
+at 1,000 arrivals/s on the pinned Linux setup with a 100 ms deadline.
+
+- `slots16` uses fixed borrowing and no queue.
+- `symmetric` lets either tenant borrow idle capacity until its oldest
+  active grant reaches 50 ms. It then restricts new grants for that
+  tenant to its base. Existing calls continue.
+- `symmetric4` applies the same rule with four waiting entries per
+  tenant. Promotion rechecks eligibility and keeps the original deadline.
+
+The threshold is above the nominal 40 ms slow consumer operation and
+below the deadline for a stalled lookup. The fixture still assigns
+stalls and slow consumption to tenant 0. The [paused-clock test](../../../tests/policy.rs)
+swaps the borrowing tenant, checks both queue limits, and verifies that
+releasing the oldest grant restores borrowing without polling the work.
+
+```sh
+make load-linux-symmetric > target/symmetric.jsonl
+node bench/workers/load/sustained.mjs --linux-symmetric < target/symmetric.jsonl > target/symmetric-summary.jsonl
+gzip -dc bench/workers/load/linux-symmetric.jsonl.gz | node bench/workers/load/sustained.mjs --linux-symmetric > /dev/null
+```
+
+Evaluate each candidate against the fixed arm of the same study.
+Require at least as many timely deliveries for each tenant, fewer
+deadlines, no increase in rejections and a lower 95% paired bootstrap
+bound of at least 0.99 for the aggregate delivery ratio.
+
+The [first attempt](linux-symmetric-pilot.jsonl.gz) stopped after five
+rounds. All 75,000 replies arrived, but the fastest post-drain clock
+probe for the queued arm of round 5 exceeded the 5 ms limit. The driver
+discarded the invalid calibration and retained the failure. No comparative
+estimate uses these trials.
+
+The [second attempt](linux-symmetric-repeat.jsonl.gz) stopped after one
+round. The fixed and unqueued dynamic arms returned 5,000 replies each.
+The queued arm failed the 5 ms clock check before warmup. Both partial
+studies remain separate from the comparison. The host was busy during
+these attempts. The clock checks identify invalid timing without
+attributing a cause.

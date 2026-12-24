@@ -46,18 +46,23 @@ async fn main() {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
     let flag = std::env::args().nth(2);
+    let symmetric = matches!(flag.as_deref(), Some("--symmetric" | "--symmetric4"));
     let cap = match flag.as_deref() {
+        _ if symmetric => 16,
         Some("--slots16" | "--dynamic16" | "--peer16x8") if mode == "adaptive" => 16,
         _ => 8,
     };
     let queue = match flag.as_deref() {
-        Some("--queue4") => 4,
+        Some("--queue4" | "--symmetric4") => 4,
         Some("--queue8" | "--peer8" | "--peer16x8") => 8,
         Some("--queue16") => 16,
         _ => 0,
     };
     let immediate = if queue == 0 { "" } else { " 0" };
     let policy = match flag.as_deref() {
+        _ if symmetric && mode == "adaptive" => TenantPolicy::Dynamic {
+            slow_after: Duration::from_millis(50),
+        },
         Some("--slots8" | "--slots16") if mode == "adaptive" => TenantPolicy::Fixed,
         None | Some("--guard" | "--fixed") => TenantPolicy::Fixed,
         Some(
@@ -84,12 +89,14 @@ async fn main() {
     if guard {
         first.max = cap / 2;
     }
-    let pool = AdaptivePool::with_policies(
-        cap,
-        vec![cap],
-        vec![(first, policy), (cfg, TenantPolicy::Fixed)],
-    )
-    .unwrap();
+    let peer_policy = if symmetric {
+        policy
+    } else {
+        TenantPolicy::Fixed
+    };
+    let pool =
+        AdaptivePool::with_policies(cap, vec![cap], vec![(first, policy), (cfg, peer_policy)])
+            .unwrap();
     let first_slots = Arc::new(Semaphore::new(cap / 2));
     let slots = Arc::new(Semaphore::new(cap));
     let mut jobs = JoinSet::new();
@@ -108,6 +115,18 @@ async fn main() {
         let Some(line) = line else { break };
         if line == "policy" && mode == "adaptive" {
             let active = match policy {
+                TenantPolicy::Dynamic { slow_after }
+                    if cap == 16
+                        && slow_after == Duration::from_millis(50)
+                        && peer_policy == policy
+                        && first_queue == queue =>
+                {
+                    match queue {
+                        0 => "symmetric",
+                        4 => "symmetric4",
+                        _ => panic!("unexpected symmetric queue"),
+                    }
+                }
                 TenantPolicy::Dynamic { .. } if cap == 16 && queue == 8 && first_queue == 0 => {
                     "peer16x8"
                 }

@@ -9,7 +9,7 @@ import { profile, modes, phases, trace, summarize } from './trace.mjs';
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+assert.ok(['--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
 const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
 const jobs = trace(phaseCount, interval);
 const arms = selected ?? modes;
@@ -49,15 +49,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(row.generator, undefined);
     }
     validateTrial(row, jobs);
-    if (flag === '--linux-peer') {
+    if (flag === '--linux-peer' || flag === '--linux-symmetric') {
       record.tenants = [0, 1].map(tenant => summarize(
         jobs.filter(job => job.tenant === tenant),
         replies.filter(reply => jobs[reply.id].tenant === tenant)));
-      if (row.policy === 'peer16x8') {
-        const waits = replies.filter(reply => jobs[reply.id].tenant === 1)
+      const waitP99 = tenant => {
+        const waits = replies.filter(reply => jobs[reply.id].tenant === tenant)
           .map(reply => reply.wait_us).sort((a, b) => a - b);
-        record.peer_wait_p99_us = waits[Math.ceil(waits.length * .99) - 1];
-      }
+        return waits[Math.ceil(waits.length * .99) - 1];
+      };
+      if (row.policy === 'symmetric4') record.wait_p99_us = [0, 1].map(waitP99);
+      if (row.policy === 'peer16x8') record.peer_wait_p99_us = waitP99(1);
     }
     const lag = sent.map((time, i) => time - jobs[i].scheduled).sort((a, b) => a - b);
     record.lag_p99_ms = lag[Math.ceil(lag.length * .99) - 1];
@@ -85,13 +87,15 @@ if (process.exitCode) {
     for (const key of ['delivered', 'deadline', 'cancelled', 'rejected']) {
       outcomes[key] = group.reduce((sum, row) => sum + row.total[key], 0);
     }
-    if (flag === '--linux-peer') {
+    if (flag === '--linux-peer' || flag === '--linux-symmetric') {
       const tenants = [0, 1].map(index => Object.fromEntries(Object.keys(outcomes).map(key =>
         [key, group.reduce((sum, row) => sum + row.tenants[index][key], 0)])));
       totals.set(mode, { outcomes, tenants });
       console.error(mode, JSON.stringify({
         tenants,
         median_cpu_us_per_delivery: group.every(row => row.total.delivered > 0) ? cpu(group) : null,
+        median_wait_p99_us: mode === 'symmetric4'
+          ? [0, 1].map(i => median(group.map(row => row.wait_p99_us[i]))) : undefined,
         median_peer_wait_p99_us: mode === 'peer16x8'
           ? median(group.map(row => row.peer_wait_p99_us)) : undefined,
       }));
@@ -112,21 +116,23 @@ if (process.exitCode) {
       max_lag_ms: Math.max(...group.map(row => row.lag_max_ms)),
     }));
   }
-  if (flag === '--linux-peer') {
+  if (flag === '--linux-peer' || flag === '--linux-symmetric') {
     const baseline = groups.get('slots16');
-    const ratio = pairedRatio(groups.get('peer16x8'), baseline);
     const fixed = totals.get('slots16');
-    const queued = totals.get('peer16x8');
-    console.error('peer16x8 / dynamic16', JSON.stringify(pairedRatio(
-      groups.get('peer16x8'), groups.get('dynamic16'))));
-    console.error('relative to slots16', JSON.stringify({
-      dynamic16: pairedRatio(groups.get('dynamic16'), baseline),
-      peer16x8: ratio,
-      meetsCriteria: ratio !== null && ratio.ci95[0] >= .99 &&
-        queued.outcomes.deadline < fixed.outcomes.deadline &&
-        queued.outcomes.rejected <= fixed.outcomes.rejected &&
-        queued.tenants.every((tenant, i) => tenant.delivered >= fixed.tenants[i].delivered),
-    }));
+    const [, direct, queued] = selected;
+    console.error(queued + ' / ' + direct, JSON.stringify(pairedRatio(
+      groups.get(queued), groups.get(direct))));
+    for (const name of [direct, queued]) {
+      const ratio = pairedRatio(groups.get(name), baseline);
+      const candidate = totals.get(name);
+      console.error(name + ' / slots16', JSON.stringify({
+        ratio,
+        meetsCriteria: ratio !== null && ratio.ci95[0] >= .99 &&
+          candidate.outcomes.deadline < fixed.outcomes.deadline &&
+          candidate.outcomes.rejected <= fixed.outcomes.rejected &&
+          candidate.tenants.every((tenant, i) => tenant.delivered >= fixed.tenants[i].delivered),
+      }));
+    }
   } else if (selected) {
     const base = groups.get('slots8');
     const wider = groups.get('slots16');

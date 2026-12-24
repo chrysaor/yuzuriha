@@ -1,0 +1,49 @@
+name: Symmetric borrowing measurements
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.21.0
+      - run: rustup toolchain install
+      - run: cargo fetch --locked --manifest-path bench/Cargo.toml
+      - name: Prepare pinned ARM64 images
+        run: |
+          uname -smr
+          lscpu | grep -E '^(CPU\(s\)|Model name):'
+          grep MemTotal /proc/meminfo
+          for ref in rust@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 node@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb; do
+            docker pull "$ref"
+            image=${ref%@*}
+            id=$(docker image inspect --format '{{.Id}}' "$ref")
+            [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
+            echo "${image^^}_IMAGE=$id" >> "$GITHUB_ENV"
+          done
+      - name: Measure and replay all three policies
+        run: |
+          make load-linux-symmetric > symmetric.jsonl
+          node bench/workers/load/sustained.mjs --linux-symmetric < symmetric.jsonl > summary.jsonl
+      - name: Preserve every attempted round
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: symmetric
+          path: |
+            symmetric.jsonl
+            summary.jsonl
+      - name: Check cleanup
+        if: always()
+        run: |
+          if [[ -n "$NODE_IMAGE" ]]; then
+            remaining=$(docker ps -aq --filter "ancestor=$NODE_IMAGE")
+            test -z "$remaining"
+          fi
