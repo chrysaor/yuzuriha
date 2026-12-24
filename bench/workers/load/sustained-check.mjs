@@ -40,13 +40,20 @@ function replay(change, expected, flag = '--limited-smoke', pilot = lines) {
         assert.equal(record.tenantPhases[0].stall.delivered, 0);
         assert.equal(record.tenantPhases[1].stall.cancelled, 0);
       }
-      if (flag === '--linux-hold') {
+      if (flag === '--linux-hold' || flag === '--linux-probe') {
         const { full, holdEnd, resumed } = record.holds;
         assert.equal(full.delivered + holdEnd.delivered, 0);
+        if (flag === '--linux-probe') {
+          const { probeEnd } = record.holds;
+          assert.equal(probeEnd.delivered, 0);
+          if (record.policy === 'probe4') {
+            assert.ok(record.repliesBlocked > 0 && probeEnd.rejected > 0);
+          } else assert.equal(probeEnd.rejected + probeEnd.deadline, 0);
+        }
         if (record.policy === 'apiBreaker') {
           assert.equal(full.rejected + holdEnd.rejected + resumed.delivered, 0);
         } else {
-          assert.equal(record.repliesBlocked, 0);
+          if (record.policy !== 'probe4') assert.equal(record.repliesBlocked, 0);
           assert.ok(full.rejected > 0 && holdEnd.rejected > 0);
         }
       }
@@ -220,3 +227,17 @@ replay(rows => {
   const immediate = rows.find(row => row.policy === 'apiBreaker');
   immediate.replies.find(r => r.circuit === 'blocked').circuit = 'full';
 }, 1, '--linux-hold', hold);
+
+const probe = readLines('linux-probe.jsonl.gz');
+replay(() => {}, 0, '--linux-probe', probe);
+replay(rows => {
+  const continuous = rows.find(row => row.policy === 'hold4');
+  continuous.replies.find(r => r.circuit === 'holdEnd').circuit = 'probeEnd';
+}, 1, '--linux-probe', probe);
+replay(rows => {
+  const halfOpen = rows.find(row => row.policy === 'probe4');
+  halfOpen.replies.find(r => r.circuit === 'resumed' && /^\d+$/.test(r.result)).circuit = 'probeEnd';
+}, 1, '--linux-probe', probe);
+replay(rows => {
+  rows.find(row => row.policy === 'probe4').activePolicy = 'hold4';
+}, 1, '--linux-probe', probe);

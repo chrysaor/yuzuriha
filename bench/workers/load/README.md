@@ -1843,3 +1843,49 @@ detaches its waiters immediately and wakes them outside the lock
 50 ms hold limit and original 100 ms deadline still apply. No retries.
 Compare both candidates against immediate refusal and report the
 paired comparison between waiting policies separately.
+
+### Half-open waiting results, 2026-12-24 KST
+
+[ARM64 run 51536691438](https://github.com/chrysaor/yuzuriha/actions/runs/51536691438)
+at `fcad865` used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-N2
+vCPUs and 16,324,084 KiB RAM. The pinned images ran the service on core 0
+and generator on core 1 with 256 MiB each. Release fixture SHA-256
+`819587ebf5b80e051712542dbc46542d500db7939b83a96dcf286ff97c42343f`.
+Maximum clock offset change was 1 ms. All 60 trials completed and local
+replay matched the runner summary byte for byte.
+
+```sh
+gzip -dc bench/workers/load/linux-probe.jsonl.gz | node bench/workers/load/sustained.mjs --linux-probe
+```
+
+Each policy received 100,000 arrivals at 1,000/s with 16 network slots.
+Eligible counts exclude 9,920 injected faults. Healthy API refusals during
+the outage and affected API deliveries during recovery each cover 10,080
+arrivals. Rates and recovery p99 for successful calls are trial medians.
+
+| Policy | Timely/s | Delivered T0 / T1 | Rejected | Deadline | Cancelled | Recovery p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 884.76 | 52,617 / 36,615 | 10,104 | 528 | 136 | 24.50 |
+| Continuous | 886.40 | 52,718 / 36,706 | 9,922 | 521 | 133 | 30.69 |
+| Probe only | 886.29 | 52,707 / 36,705 | 9,931 | 523 | 134 | 30.76 |
+
+| Policy | Eligible rejected | Healthy outage refusals | Affected recovery deliveries | Full | Blocked | Hold expired | Probe ended unsuccessfully (waiters) | Resumed and delivered |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 848 | 247 | 9,479 | 0 | 9,260 | 0 | 0 | 0 |
+| Continuous | 656 | 236 | 9,660 | 6,523 | 0 | 2,569 | 0 | 156 |
+| Probe only | 668 | 242 | 9,654 | 5,058 | 1,787 | 1,120 | 1,130 | 160 |
+
+All held calls that expired or lost their probe were rejected. Probe-only
+waiting cut median time to dispatch among resumed calls from 32.78 to
+16.24 ms. Median wait before probe failure or drop was 35.18 ms. Expiry
+took 50.95 ms continuously and 50.96 ms with probe-only waiting, including
+timer scheduling. Fewer expirations partly reflect earlier refusals.
+
+Both policies met the #76 criteria against immediate refusal in this run.
+Paired median delivery ratios were 1.00182 (95% bootstrap interval
+1.00160–1.00236) for continuous waiting and 1.00192 (1.00135–1.00245)
+for probe-only waiting. Probe only versus continuous was 0.99998
+(0.99964–1.00033), with 12 more eligible refusals and similar recovery
+p99. Neither waiting policy has demonstrated a consistent advantage
+across hosts. Continuous waiting missed the healthy API gate in #76 on
+Neoverse-V3. Keep both in the benchmark host.
