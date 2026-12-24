@@ -4,12 +4,19 @@ export const budget = 100;
 export const phases = ['normal', 'skew', 'stall', 'recovery', 'slow'];
 export const modes = ['adaptive', 'tokio', 'node'];
 
-export function trace(count, interval) {
+export const outagePolicies = ['apiShared', 'apiCap', 'apiBreaker'];
+export const route = id => Math.floor(id / 8) % 2;
+
+export function trace(count, interval, outage = false) {
   return phases.flatMap((phase, p) => Array.from({ length: count }, (_, i) => {
     const id = p * count + i;
     const tenant = phase === 'skew' ? Number(i % 10 === 9) : i % 2;
     let kind = 'normal';
-    if (phase === 'stall' && !tenant) kind = i % 8 === 2 ? 'cancel' : 'stall';
+    if (phase === 'stall') {
+      if (outage) {
+        if (route(id) === 1) kind = [2, 5].includes(i % 8) ? 'cancel' : 'stall';
+      } else if (!tenant) kind = i % 8 === 2 ? 'cancel' : 'stall';
+    }
     if (phase === 'slow' && !tenant) kind = 'slow';
     return { id, tenant, phase, kind, scheduled: id * interval };
   }));
@@ -67,6 +74,10 @@ export const stallLimits = new Map([
   ['equal8', '16 8 8 32'],
   ['liveQueue', '16 8 8 32'],
   ['freshQueue', '16 8 8 32'],
+  // Outage arms also report the cap on API 1.
+  ['apiShared', '16 4 4 32 16'],
+  ['apiCap', '16 4 4 32 12'],
+  ['apiBreaker', '16 4 4 32 12'],
 ]);
 export const noReserve = policy => splitPolicies.includes(policy) || stallLimits.has(policy);
 export const usesQueue = policy => noReserve(policy) || [...apiPolicies, 'reserve15', 'reserve45', 'symmetric4', 'queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
@@ -88,6 +99,9 @@ export function profile(flag) {
       return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
+    case '--linux-breaker':
+      return { service: 'adaptive', selected: outagePolicies, interval: 1,
+        limited: true, rounds: 20, phaseCount: 1000, linux: true };
     case '--linux-fresh':
       return { service: 'adaptive', selected: ['split16', 'liveQueue', 'freshQueue'], interval: 1,
         limited: true, rounds: 20, phaseCount: 1000, linux: true };

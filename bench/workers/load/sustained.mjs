@@ -5,18 +5,19 @@ import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { checkRun, checkLimits } from './limited.mjs';
 import { median, pairedRatio } from './paired.mjs';
-import { stallLimits, profile, modes, phases, trace, summarize } from './trace.mjs';
+import { route, stallLimits, profile, modes, phases, trace, summarize } from './trace.mjs';
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--linux-fresh', '--linux-live', '--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+assert.ok(['--linux-breaker', '--linux-fresh', '--linux-live', '--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
 const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
 const reserve = flag === '--linux-reserve' || flag === '--linux-learned';
 const equal = flag === '--linux-fresh' || flag === '--linux-live' || flag === '--linux-equal';
-const stalls = equal || flag === '--linux-stalls';
+const outage = flag === '--linux-breaker';
+const stalls = outage || equal || flag === '--linux-stalls';
 const split = stalls || flag === '--linux-split';
 const byTenant = split || reserve || flag === '--linux-peer' || flag === '--linux-symmetric';
-const jobs = trace(phaseCount, interval);
+const jobs = trace(phaseCount, interval, outage);
 const arms = selected ?? modes;
 const arm = row => selected ? row.policy : row.mode;
 const records = [];
@@ -72,11 +73,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (split || flag === '--linux-learned') {
       record.apis = [0, 1].map(api => {
-        const routed = job => Math.floor(job.id / 8) % 2 === api;
+        const routed = job => route(job.id) === api;
         const outcomes = replies.filter(routed);
         return { ...summarize(jobs.filter(routed), outcomes),
           median_reserve_ms: median(outcomes.map(r => r.reserve_ms)) };
       });
+    }
+    if (outage) {
+      record.repliesBlocked = replies.filter(r => r.circuit === 'blocked').length;
+      record.apiPhases = [0, 1].map(api => Object.fromEntries(phases.map(phase => {
+        const matches = job => route(job.id) === api && job.phase === phase;
+        const results = replies.filter(r => matches(jobs[r.id]));
+        return [phase, { ...summarize(jobs.filter(matches), results),
+          blocked: results.filter(r => r.circuit === 'blocked').length,
+          probes: results.filter(r => r.circuit === 'probe').length }];
+      })));
     }
     if (byTenant) {
       record.tenants = [0, 1].map(tenant => summarize(
@@ -133,7 +144,17 @@ if (process.exitCode) {
           [key, count - fault.reduce((sum, phase) => sum + phase[key], 0)]));
         console.error(mode, JSON.stringify({ eligible }));
       }
-      totals.set(mode, { outcomes, tenants, phaseCounts });
+      if (outage) {
+        const sum = (api, phase, key) => group.reduce((n, row) => n + row.apiPhases[api][phase][key], 0);
+        const stats = {
+          healthyRejected: sum(0, 'stall', 'rejected'),
+          recoveryDelivered: sum(1, 'recovery', 'delivered'),
+          eligibleRejected: outcomes.rejected - sum(1, 'stall', 'rejected'),
+          blocked: group.reduce((n, row) => n + row.repliesBlocked, 0),
+        };
+        console.error(mode, JSON.stringify(stats));
+        totals.set(mode, { outcomes, tenants, stats });
+      } else totals.set(mode, { outcomes, tenants, phaseCounts });
       console.error(mode, JSON.stringify({
         tenants, phaseCounts,
         median_cpu_us_per_delivery: group.every(row => row.total.delivered > 0) ? cpu(group) : null,
@@ -161,7 +182,22 @@ if (process.exitCode) {
       max_lag_ms: Math.max(...group.map(row => row.lag_max_ms)),
     }));
   }
-  if (byTenant) {
+  if (outage) {
+    for (const [control, candidate] of [[arms[0], arms[1]], [arms[0], arms[2]], [arms[1], arms[2]]]) {
+      const base = totals.get(control);
+      const trial = totals.get(candidate);
+      const ratio = pairedRatio(groups.get(candidate), groups.get(control));
+      console.error(candidate + ' / ' + control, JSON.stringify({
+        ratio,
+        meetsCriteria: ratio !== null && ratio.ci95[0] >= .99 &&
+          trial.stats.healthyRejected < base.stats.healthyRejected &&
+          trial.stats.eligibleRejected <= base.stats.eligibleRejected &&
+          trial.stats.recoveryDelivered >= base.stats.recoveryDelivered &&
+          trial.outcomes.deadline <= base.outcomes.deadline &&
+          trial.tenants.every((tenant, i) => tenant.delivered >= base.tenants[i].delivered),
+      }));
+    }
+  } else if (byTenant) {
     const [reference, direct, queued] = selected;
     const baseline = groups.get(reference);
     const fixed = totals.get(reference);

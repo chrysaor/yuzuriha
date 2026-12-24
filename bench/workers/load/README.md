@@ -1654,3 +1654,42 @@ Median paired delivery ratios against four were 0.99724 for live
 Neither passed all criteria. Keep four as the experimental baseline.
 The trace does not establish how often a fresh success could help
 during a partial outage with more available network capacity.
+
+## Per-API circuit breaker
+
+For #75 run `make load-linux-breaker > target/breaker.jsonl` and then
+`node bench/workers/load/sustained.mjs --linux-breaker < target/breaker.jsonl`.
+Keep 16 network slots, base eight per tenant, four waiters and 32 result
+reservations per tenant. Use 20 randomized triples at 1,000 arrivals/s
+and a scheduled 100 ms deadline. Each trial has five one-second phases.
+
+This fault follows API 1 across **both tenants**. Routing alternates
+every eight request IDs. In the fault phase, API 0 has 504 normal calls
+(5 ms). All 496 API 1 calls stall, including 124 that cancel 5 ms after
+dispatch. API 1 otherwise takes 20 ms. Only the 496 injected calls are
+excluded from the eligible subset. Compare within this run because the
+fault scope differs from #74.
+
+* apiShared lets either API use all 16 slots.
+* apiCap limits API 1 to 12 across tenants, leaving four for API 0.
+* apiBreaker uses those same caps plus an independent breaker per API.
+
+The [host breaker](../../src/bin/warm/breaker.rs) counts three consecutive
+dispatched deadline failures in completion order. A network success resets
+the count. Queue expiry, cancellation, rejection and consumer delays do
+not count. A dispatched call inherits the remaining deadline, so prior
+queueing can still affect its outcome. After opening, reject new calls to
+that API for 25 ms. Allow one real request to probe while others remain
+blocked. Success closes the circuit and a dispatched timeout opens it
+again. An abandoned probe releases the reservation for a new arrival.
+Existing work runs to completion, cancellation or expiry. Ignore stale
+completions after a state transition. No retries or synthetic requests.
+
+Record each decision before admission. A probe can still fail admission.
+Count timely breaker refusals as rejections, and report all blocked
+decisions separately. Compare the breaker with both controls and the
+cap with sharing. Require fewer API 0 rejections during the fault, no
+increase in eligible rejections or total deadlines, no loss of API 1
+recovery deliveries or either tenant's total deliveries and a paired
+delivery ratio lower 95% bound of at least 0.99. This experiment changes
+no library defaults.

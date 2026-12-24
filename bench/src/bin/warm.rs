@@ -1,4 +1,6 @@
 //! Reviewed open-loop fixture. Only the local driver writes to stdin.
+#[path = "warm/breaker.rs"]
+mod breaker;
 #[path = "../../../examples/split/stages.rs"]
 mod stages;
 
@@ -205,7 +207,14 @@ async fn main() {
     let adaptive_queue = fresh || flag.as_deref() == Some("--liveQueue");
     let mut recovery: [Recovery; 2] = Default::default();
     let mut live: [LiveLookups; 2] = Default::default();
-    let split = adaptive_queue
+    let outage = matches!(
+        flag.as_deref(),
+        Some("--apiShared" | "--apiCap" | "--apiBreaker")
+    );
+    let protected = flag.as_deref() == Some("--apiBreaker");
+    let breakers: [breaker::Breaker; 2] = Default::default();
+    let split = outage
+        || adaptive_queue
         || matches!(
             flag.as_deref(),
             Some(
@@ -269,7 +278,11 @@ async fn main() {
         _ => panic!("unsupported policy"),
     };
     let guard = matches!(flag.as_deref(), Some("--guard" | "--fixed"));
-    let routes = vec![cap; if two_apis { 2 } else { 1 }];
+    let mut routes = vec![cap; if two_apis { 2 } else { 1 }];
+    if outage && flag.as_deref() != Some("--apiShared") {
+        routes[1] = 12;
+    }
+    let api_cap = routes.last().copied().unwrap();
     let cfg = Tenant {
         base: cap / 2,
         max: cap,
@@ -312,7 +325,11 @@ async fn main() {
         };
         let Some(line) = line else { break };
         if line == "limits" && split {
-            println!("{cap} {first_queue} {queue} {result_limit}");
+            if outage {
+                println!("{cap} {first_queue} {queue} {result_limit} {api_cap}");
+            } else {
+                println!("{cap} {first_queue} {queue} {result_limit}");
+            }
             continue;
         }
         if line == "policy" && mode == "adaptive" {
@@ -329,6 +346,9 @@ async fn main() {
                         (8, None) if adaptive_queue && cap == 16 && first_queue == 8 => "liveQueue",
                         (8, None) if split && cap == 16 && first_queue == 8 => "equal8",
                         (16, None) if split && cap == 16 && first_queue == 4 => "peerWait16",
+                        (4, None) if protected && api_cap == 12 => "apiBreaker",
+                        (4, None) if outage && api_cap == 12 => "apiCap",
+                        (4, None) if outage && api_cap == 16 => "apiShared",
                         (4, None) if split && cap == 2048 => "split2048",
                         (4, None) if split && cap == 32 => "split32",
                         (4, None) if split => "split16",
@@ -396,7 +416,25 @@ async fn main() {
             }
             sample
         });
-        let telemetry = if let Some((limit, age)) = sample {
+        let permit = if protected && now < due {
+            let Some(permit) = breakers[api].admit() else {
+                println!("{id} rejected 0 0 blocked");
+                continue;
+            };
+            Some(permit)
+        } else {
+            None
+        };
+        let telemetry = if outage {
+            let state = if now >= due {
+                "expired"
+            } else if permit.as_ref().is_some_and(|p| p.probe) {
+                "probe"
+            } else {
+                "pass"
+            };
+            format!(" 0 {state}")
+        } else if let Some((limit, age)) = sample {
             if fresh {
                 format!(" 0 {limit} {age} {reopened_by}")
             } else {
@@ -466,8 +504,23 @@ async fn main() {
                 Ok(job) => {
                     jobs.spawn(async move {
                         let result = if let Some((slot, cpu)) = reservation {
+                            let network = async {
+                                let outcome = job.await;
+                                if let Some(permit) = permit {
+                                    match &outcome {
+                                        Ok(_) => permit.complete(true),
+                                        Err(Failure::Deadline)
+                                            if started.as_ref().unwrap().get().is_some() =>
+                                        {
+                                            permit.complete(false)
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                outcome
+                            };
                             stages::finish(
-                                job,
+                                network,
                                 slot,
                                 &cpu,
                                 at,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { noReserve, phases, summarize, usesQueue } from './trace.mjs';
+import { outagePolicies, noReserve, phases, summarize, usesQueue } from './trace.mjs';
 
 // Derive the expected length and elapsed floor from the caller's fixed trace.
 export function validateTrial(row, jobs) {
@@ -11,6 +11,15 @@ export function validateTrial(row, jobs) {
   const byId = fresh ? new Map(row.replies.map(r => [r.id, r])) : null;
   const used = new Set();
   for (const [i, reply] of row.replies.entries()) {
+    if (outagePolicies.includes(row.policy)) {
+      const state = reply.circuit;
+      assert.ok(['pass', 'expired', 'blocked', 'probe'].includes(state));
+      if (state === 'blocked' || state === 'probe') assert.equal(row.policy, 'apiBreaker');
+      if (state === 'blocked' || state === 'expired') {
+        assert.equal(reply.wait_us, 0);
+        assert.equal(reply.result, state === 'blocked' ? 'rejected' : 'deadline');
+      }
+    } else assert.equal(reply.circuit, undefined);
     if (reply.result === 'budget') assert.ok(['apiFixed', 'apiLearned', 'reserve15', 'reserve45'].includes(row.policy));
     if (fresh) {
       assert.ok(Number.isSafeInteger(reply.reopened_by) && reply.reopened_by >= 0);

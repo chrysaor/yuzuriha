@@ -15,6 +15,8 @@ cp -R src README.md Cargo.toml "$work/"
 cp bench/Cargo.toml bench/Cargo.lock "$work/bench/"
 mkdir -p "$work/examples/split"
 cp examples/split/stages.rs "$work/examples/split/"
+mkdir -p "$work/bench/src/bin/warm"
+cp bench/src/bin/warm/breaker.rs "$work/bench/src/bin/warm/"
 cp bench/src/bin/warm.rs "$work/bench/src/bin/"
 # Cargo resolves the manifest's default-run target even for --bin warm.
 cp bench/src/main.rs "$work/bench/src/"

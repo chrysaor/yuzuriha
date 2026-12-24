@@ -4,7 +4,7 @@ import { Admission, Waiting } from './admission.mjs';
 // Validate the entire run before publishing a phase count.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { apiPolicies, splitPolicies, stallLimits, noReserve, checkSamples, summarize } from './trace.mjs';
+import { outagePolicies, route, trace, apiPolicies, splitPolicies, stallLimits, noReserve, checkSamples, summarize } from './trace.mjs';
 
 // Exercise the actual policy handshake before running container trials.
 for (const policy of new Set([...apiPolicies, ...splitPolicies, ...stallLimits.keys()])) {
@@ -16,7 +16,15 @@ for (const policy of new Set([...apiPolicies, ...splitPolicies, ...stallLimits.k
   assert.equal(worker.status, 0, worker.stderr);
   assert.deepEqual(worker.stdout.trim().split(/\r?\n/),
     ['ready', policy, ...(limits ? [limits] : []), '0 deadline 0 ' +
-      (policy === 'freshQueue' ? '0 8 0 0' : policy === 'liveQueue' ? '0 8 0' : noReserve(policy) ? 0 : 25)]);
+      (outagePolicies.includes(policy) ? '0 expired' : policy === 'freshQueue' ? '0 8 0 0' : policy === 'liveQueue' ? '0 8 0' : noReserve(policy) ? 0 : 25)]);
+}
+
+const fault = trace(1000, 1, true).filter(job => job.phase === 'stall');
+for (const tenant of [0, 1]) {
+  const calls = fault.filter(job => job.tenant === tenant);
+  assert.equal(calls.filter(j => j.kind === 'cancel').length, 62);
+  assert.equal(calls.filter(j => j.kind === 'stall').length, 186);
+  assert.ok(calls.every(j => (route(j.id) === 0) === (j.kind === 'normal')));
 }
 
 const job = { id: 1, tenant: 1, kind: 'normal', scheduled: 10 };

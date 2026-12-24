@@ -16,7 +16,7 @@ const comparison = selected !== undefined;
 const protection = !limited && (comparison || process.argv[2] === '--protection');
 assert.ok(smoke || limited || protection || process.argv[2] === '--paired' || process.argv[2] === '--sample');
 const count = phaseCount ?? (smoke ? 24 : 500);
-const jobs = trace(count, interval);
+const jobs = trace(count, interval, process.argv[2] === '--linux-breaker');
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 
 function sample(pid) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { apiPolicies, noReserve, stallLimits, usesQueue } from './trace.mjs';
+import { outagePolicies, apiPolicies, noReserve, stallLimits, usesQueue } from './trace.mjs';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { checkClocks, container } from './limited.mjs';
@@ -24,7 +24,7 @@ export async function linuxTrial(row) {
     driver?.child.kill('SIGKILL');
   }, row.count * 5 * row.interval + 15_000);
   try {
-    const protocol = row.policy === 'freshQueue' ? 'fresh' : row.policy === 'liveQueue' ? 'live' :
+    const protocol = outagePolicies.includes(row.policy) ? 'outage' : row.policy === 'freshQueue' ? 'fresh' : row.policy === 'liveQueue' ? 'live' :
       apiPolicies.includes(row.policy) || noReserve(row.policy) ? 'api' : usesQueue(row.policy) ? 'queued' : 'direct';
     driver = start('generator', generator, [String(row.count), String(row.interval), protocol], 1);
     assert.equal((await service.lines.next()).value, 'ready');
