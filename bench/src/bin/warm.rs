@@ -1,6 +1,9 @@
 //! Reviewed open-loop fixture. Only the local driver writes to stdin.
 use std::{
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -49,8 +52,39 @@ async fn enter(
     operation.await
 }
 
-async fn work(id: usize, tenant: usize, kind: &str) -> Result<usize, Stop> {
+// One writer at a time on the current-thread fixture. Zero means cold.
+#[derive(Default)]
+struct Estimate(AtomicU64);
+
+impl Estimate {
+    fn observe(&self, elapsed: Duration) {
+        let sample = elapsed.as_micros().clamp(1, 100_000) as u64;
+        let old = self.0.load(Ordering::Relaxed);
+        let next = if old == 0 {
+            sample
+        } else {
+            (7 * old + sample) / 8
+        };
+        self.0.store(next, Ordering::Relaxed);
+    }
+
+    fn reserve_ms(&self) -> u64 {
+        match self.0.load(Ordering::Relaxed) {
+            0 => 25,
+            us => (us.div_ceil(1000) + 5).min(45),
+        }
+    }
+}
+
+async fn work(
+    id: usize,
+    tenant: usize,
+    kind: &str,
+    lookup_ms: u64,
+    estimate: Option<&Estimate>,
+) -> Result<usize, Stop> {
     // Cancel a stalled lookup or hold the slot through consumer acknowledgement.
+    let start = Instant::now();
     match kind {
         "stall" => return std::future::pending().await,
         "cancel" => {
@@ -60,8 +94,11 @@ async fn work(id: usize, tenant: usize, kind: &str) -> Result<usize, Stop> {
                 .unwrap_err();
             return Err(Stop::Cancelled);
         }
-        "normal" | "slow" => sleep(Duration::from_millis(10)).await,
+        "normal" | "slow" => sleep(Duration::from_millis(lookup_ms)).await,
         _ => panic!("unknown scenario"),
+    }
+    if let Some(estimate) = estimate {
+        estimate.observe(start.elapsed());
     }
     let result = tenant * 1_000_000 + id + 1;
     if kind == "slow" {
@@ -70,13 +107,13 @@ async fn work(id: usize, tenant: usize, kind: &str) -> Result<usize, Stop> {
     Ok(result)
 }
 
-fn report(id: usize, result: Result<usize, Failure<Stop>>, wait_us: Option<u128>) {
+fn report(id: usize, result: Result<usize, Failure<Stop>>, wait_us: Option<u128>, telemetry: &str) {
     let suffix = wait_us.map_or_else(String::new, |us| format!(" {us}"));
     match result {
-        Ok(value) => println!("{id} {value}{suffix}"),
-        Err(Failure::Deadline) => println!("{id} deadline{suffix}"),
-        Err(Failure::Upstream(Stop::Budget)) => println!("{id} budget{suffix}"),
-        Err(Failure::Upstream(Stop::Cancelled)) => println!("{id} cancelled{suffix}"),
+        Ok(value) => println!("{id} {value}{suffix}{telemetry}"),
+        Err(Failure::Deadline) => println!("{id} deadline{suffix}{telemetry}"),
+        Err(Failure::Upstream(Stop::Budget)) => println!("{id} budget{suffix}{telemetry}"),
+        Err(Failure::Upstream(Stop::Cancelled)) => println!("{id} cancelled{suffix}{telemetry}"),
     }
 }
 
@@ -85,20 +122,27 @@ async fn main() {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
     let flag = std::env::args().nth(2);
+    let two_apis = matches!(
+        flag.as_deref(),
+        Some("--apiBase" | "--apiFixed" | "--apiLearned")
+    );
+    let estimates: [Arc<Estimate>; 2] = Default::default();
     let reserve_ms = match flag.as_deref() {
+        Some("--apiFixed") => Some(25),
         Some("--reserve15") => Some(15),
         Some("--reserve45") => Some(45),
         _ => None,
     };
-    let symmetric =
-        reserve_ms.is_some() || matches!(flag.as_deref(), Some("--symmetric" | "--symmetric4"));
+    let symmetric = two_apis
+        || reserve_ms.is_some()
+        || matches!(flag.as_deref(), Some("--symmetric" | "--symmetric4"));
     let cap = match flag.as_deref() {
         _ if symmetric => 16,
         Some("--slots16" | "--dynamic16" | "--peer16x8") if mode == "adaptive" => 16,
         _ => 8,
     };
     let queue = match flag.as_deref() {
-        _ if reserve_ms.is_some() => 4,
+        _ if two_apis || reserve_ms.is_some() => 4,
         Some("--queue4" | "--symmetric4") => 4,
         Some("--queue8" | "--peer8" | "--peer16x8") => 8,
         Some("--queue16") => 16,
@@ -120,12 +164,13 @@ async fn main() {
         _ => panic!("unsupported policy"),
     };
     let guard = matches!(flag.as_deref(), Some("--guard" | "--fixed"));
+    let routes = vec![cap; if two_apis { 2 } else { 1 }];
     let cfg = Tenant {
         base: cap / 2,
         max: cap,
         weight: 1,
         queue,
-        routes: vec![cap],
+        routes: routes.clone(),
     };
     let mut first = cfg.clone();
     if matches!(flag.as_deref(), Some("--peer8" | "--peer16x8")) {
@@ -140,9 +185,8 @@ async fn main() {
     } else {
         TenantPolicy::Fixed
     };
-    let pool =
-        AdaptivePool::with_policies(cap, vec![cap], vec![(first, policy), (cfg, peer_policy)])
-            .unwrap();
+    let pool = AdaptivePool::with_policies(cap, routes, vec![(first, policy), (cfg, peer_policy)])
+        .unwrap();
     let first_slots = Arc::new(Semaphore::new(cap / 2));
     let slots = Arc::new(Semaphore::new(cap));
     let mut jobs = JoinSet::new();
@@ -168,6 +212,7 @@ async fn main() {
                         && first_queue == queue =>
                 {
                     match (queue, reserve_ms) {
+                        (4, _) if two_apis => flag.as_deref().unwrap(),
                         (0, None) => "symmetric",
                         (4, None) => "symmetric4",
                         (4, Some(15)) => "reserve15",
@@ -213,15 +258,25 @@ async fn main() {
         let kind = fields.next().unwrap().to_owned();
         let due: u64 = fields.next().unwrap().parse().unwrap();
         assert!(id < 1_000_000 && tenant < 2 && fields.next().is_none());
+        // Deterministic routing independent of outcome, tenant and scenario.
+        let api = if two_apis { (id / 8) % 2 } else { 0 };
+        let lookup_ms = if two_apis { [5, 20][api] } else { 10 };
+        let estimate = (flag.as_deref() == Some("--apiLearned")).then(|| estimates[api].clone());
+        let reserve_ms = estimate.as_ref().map(|e| e.reserve_ms()).or(reserve_ms);
+        let telemetry = if two_apis {
+            format!(" {}", reserve_ms.unwrap_or(0))
+        } else {
+            String::new()
+        };
         if now >= due {
-            println!("{id} deadline{immediate}");
+            println!("{id} deadline{immediate}{telemetry}");
             continue;
         }
         let submitted = Instant::now();
         let at = submitted + Duration::from_millis((due - now).min(100));
         let cutoff = reserve_ms.map(|ms| at - Duration::from_millis(ms));
         if cutoff.is_some_and(|end| submitted >= end) {
-            println!("{id} budget 0");
+            println!("{id} budget 0{telemetry}");
             continue;
         }
         let started = (queue > 0).then(|| Arc::new(OnceLock::new()));
@@ -231,12 +286,12 @@ async fn main() {
                 marker.as_deref(),
                 submitted,
                 cutoff,
-                work(id, tenant, &kind),
+                work(id, tenant, &kind, lookup_ms, estimate.as_deref()),
             )
             .await
         };
         if mode == "adaptive" {
-            match pool.try_start(tenant, 0, at, op) {
+            match pool.try_start(tenant, api, at, op) {
                 Ok(job) => {
                     jobs.spawn(async move {
                         let result = match cutoff {
@@ -253,11 +308,11 @@ async fn main() {
                                 .unwrap_or_else(|| submitted.elapsed())
                                 .as_micros()
                         });
-                        report(id, result, wait);
+                        report(id, result, wait, &telemetry);
                     });
                 }
-                Err(AdmissionError::QueueFull) => println!("{id} rejected{immediate}"),
-                Err(AdmissionError::Expired) => println!("{id} deadline{immediate}"),
+                Err(AdmissionError::QueueFull) => println!("{id} rejected{immediate}{telemetry}"),
+                Err(AdmissionError::Expired) => println!("{id} deadline{immediate}{telemetry}"),
                 Err(error) => panic!("{error}"),
             }
         } else if let Ok(permit) = slots.clone().try_acquire_owned() {
@@ -278,7 +333,7 @@ async fn main() {
                 };
                 drop(local);
                 drop(permit);
-                report(id, result, None);
+                report(id, result, None, "");
             });
         } else {
             println!("{id} rejected");
@@ -297,6 +352,29 @@ async fn main() {
 mod tests {
     use super::*;
     use tokio::time::advance;
+
+    #[tokio::test(start_paused = true)]
+    async fn estimates_exclude_consumer_time_and_unfinished_lookups() {
+        let [a, b]: [Estimate; 2] = Default::default();
+        assert_eq!(a.reserve_ms(), 25);
+        work(0, 0, "slow", 5, Some(&a)).await.unwrap();
+        assert_eq!(a.reserve_ms(), 10);
+        assert_eq!(
+            work(1, 1, "cancel", 20, Some(&b)).await,
+            Err(Stop::Cancelled)
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(60), work(2, 0, "stall", 20, Some(&b)))
+                .await
+                .is_err()
+        );
+        assert_eq!(b.reserve_ms(), 25);
+        a.observe(Duration::from_millis(21));
+        assert_eq!(a.reserve_ms(), 12);
+        b.observe(Duration::from_millis(90));
+        assert_eq!(b.reserve_ms(), 45);
+        assert_eq!(a.reserve_ms(), 12);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn delayed_grant_at_cutoff_never_polls_work() {

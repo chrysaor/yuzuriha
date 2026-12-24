@@ -1223,3 +1223,43 @@ rejections rose by 478. Combined losses increased by 163 and tenant 0
 lost 220 timely replies. Neither reserve passed the adoption criteria.
 These counts compare separate trials and cannot identify the outcome
 of any individual request under another policy.
+
+### Where the rejections occurred
+
+In the #68 no-reserve arm, each phase had 20,000 arrivals across 20 trials.
+
+| Phase | Delivered | Deadline | Cancelled | Rejected |
+| --- | ---: | ---: | ---: | ---: |
+| Normal | 20,000 | 0 | 0 | 0 |
+| Skew | 20,000 | 0 | 0 | 0 |
+| Stall | 9,787 | 2,540 | 874 | 6,799 |
+| Recovery | 19,825 | 0 | 0 | 175 |
+| Slow consumer | 15,065 | 0 | 0 | 4,935 |
+
+Stalled lookups hold slots until cancellation or deadline. Slow consumers
+hold them through acknowledgement. Even ignoring timer overhead, the slow
+phase needs an average of 500 × 0.040 + 500 × 0.010 = 25 concurrent slots
+to keep pace, against 16 available. Each tenant can queue four more calls.
+When immediate admission and queueing both fail the fixture reports a
+rejection. HTTP status selection belongs to the embedding service.
+
+## Per-API execution reserves
+
+For #69 run `make load-linux-learned > target/learned.jsonl` and then
+`node bench/workers/load/sustained.mjs --linux-learned < target/learned.jsonl`.
+Use the #68 protocol, resource limits and adoption criteria above, with
+20 randomized triples at 1,000 arrivals/s and a 100 ms scheduled deadline.
+The three arms share a new workload, so compare only within this study.
+Each block of eight request IDs alternates between two simulated APIs
+with 5 and 20 ms lookup timers. Both routes can use all 16 shared slots.
+The extra 30 ms consumer hold, cancellations and stalls still apply.
+
+Compare no reserve, 25 ms fixed and an estimate per API. Snapshot the
+reserve on arrival and record it even for a full queue. Start at 25 ms.
+The standard warmup request (ID 999998) samples the second API. The first
+successful lookup initializes its API's mean, then each new lookup gets
+weight 1/8. Measure elapsed microseconds during lookup only, clipped to
+1–100,000. Round the mean up to milliseconds, add 5 ms and cap at 45 ms.
+Only the wait cutoff changes. The estimator sees neither the scenario
+nor future latency. It cannot learn from unfinished lookups or predict
+slow consumers. This host experiment makes no runtime API changes.

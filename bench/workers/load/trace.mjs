@@ -56,7 +56,8 @@ export function checkSamples(samples) {
   }
 }
 
-export const usesQueue = policy => ['reserve15', 'reserve45', 'symmetric4', 'queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
+export const apiPolicies = ['apiBase', 'apiFixed', 'apiLearned'];
+export const usesQueue = policy => [...apiPolicies, 'reserve15', 'reserve45', 'symmetric4', 'queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
 
 export function profile(flag) {
   switch (flag) {
@@ -75,6 +76,9 @@ export function profile(flag) {
       return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
+    case '--linux-learned':
+      return { service: 'adaptive', selected: apiPolicies, interval: 1,
+        limited: true, rounds: 20, phaseCount: 1000, linux: true };
     case '--linux-reserve':
       return { service: 'adaptive', selected: ['symmetric4', 'reserve15', 'reserve45'], interval: 1,
         limited: true, rounds: 20, phaseCount: 1000, linux: true };

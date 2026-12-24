@@ -8,7 +8,14 @@ export function validateTrial(row, jobs) {
   assert.equal(row.sent.length, jobs.length);
   assert.deepEqual(row.total, summarize(jobs, row.replies));
   for (const [i, reply] of row.replies.entries()) {
-    if (reply.result === 'budget') assert.ok(['reserve15', 'reserve45'].includes(row.policy));
+    if (reply.result === 'budget') assert.ok(['apiFixed', 'apiLearned', 'reserve15', 'reserve45'].includes(row.policy));
+    const ms = reply.reserve_ms;
+    if (row.policy === 'apiLearned') {
+      assert.ok(Number.isSafeInteger(ms) && ms >= 6 && ms <= 45);
+      if (reply.id === 0) assert.equal(ms, 25);
+    } else if (row.policy === 'apiFixed') assert.equal(ms, 25);
+    else if (row.policy === 'apiBase') assert.equal(ms, 0);
+    else assert.equal(ms, undefined);
     const sent = row.sent[reply.id];
     assert.ok(Number.isFinite(sent));
     if (reply.id) assert.ok(sent >= row.sent[reply.id - 1]);

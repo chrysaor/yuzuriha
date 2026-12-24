@@ -9,9 +9,9 @@ import { profile, modes, phases, trace, summarize } from './trace.mjs';
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+assert.ok(['--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
 const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
-const reserve = flag === '--linux-reserve';
+const reserve = flag === '--linux-reserve' || flag === '--linux-learned';
 const byTenant = reserve || flag === '--linux-peer' || flag === '--linux-symmetric';
 const jobs = trace(phaseCount, interval);
 const arms = selected ?? modes;
@@ -51,6 +51,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(row.generator, undefined);
     }
     validateTrial(row, jobs);
+    if (flag === '--linux-learned') {
+      record.apis = [0, 1].map(api => {
+        const routed = job => Math.floor(job.id / 8) % 2 === api;
+        const outcomes = replies.filter(routed);
+        return { ...summarize(jobs.filter(routed), outcomes),
+          median_reserve_ms: median(outcomes.map(r => r.reserve_ms)) };
+      });
+    }
     if (byTenant) {
       record.tenants = [0, 1].map(tenant => summarize(
         jobs.filter(job => job.tenant === tenant),
