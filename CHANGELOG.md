@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `AdaptivePool::with_upstream_policies` and `upstream_limit` for
+  fixed and latency-controlled concurrency per dependency. Existing
+  constructors retain fixed upstream limits.
+
 - Add opt-in `circuit::Breaker` admission with a single recovery probe,
   explicit outcome reporting, and bounded FIFO waiting per upstream and
   tenant. Existing pools and runtime dependencies are unchanged.

@@ -139,4 +139,7 @@ impl Lane {
 }
 
 mod adaptive;
-pub use adaptive::{AdaptivePool, AdmissionError, ConfigError, Snapshot, Tenant, TenantPolicy};
+pub use adaptive::{
+    AdaptivePool, AdmissionError, ConfigError, Snapshot, Tenant, TenantPolicy, UpstreamConfigError,
+    UpstreamPolicy,
+};

@@ -44,6 +44,32 @@ or a user operation. Waiting and execution consume one absolute time budget.
 The host must drive futures or drop them. For cancellation of spawned work,
 abort and join the task. Detached tasks can otherwise retain their reservations.
 
+## Upstream latency control
+
+Upstream limits span all tenants. Existing constructors keep fixed
+limits. The opt-in controller stores a counter and an epoch per dynamic
+upstream. Admission and promotion stamp the grant with the current epoch.
+Only the operation's own execution time contributes to the sample, from
+invocation to observation of the result. A deadline before invocation,
+cancellation, panic or operation error supplies no sample.
+
+On release, evaluate feedback before reducing occupancy or promoting
+waiters. A success within the target earns credit if upstream occupancy
+equals its limit and the pool has spare capacity. Otherwise a timely
+success resets credit. At one credit per current slot, reset credit and
+grow by one up to the maximum. A slower success or a dispatched timeout
+with at least the target budget remaining halves the limit, rounding
+down and respecting the minimum. Reset credit and advance the epoch even
+at the floor. Feedback from older grants is ignored, so a burst of late
+completions cannot repeatedly halve the limit. Running calls retain their
+reservations. The same dispatch loop fills newly available capacity.
+
+This is a local concurrency policy. It does not inspect process memory,
+remote quotas or other replicas. If service time stays above target even
+at low load, the limit can stay at its floor and rejections can increase.
+Queue bounds and tenant protections still apply. Use independent upstream
+indices for dependencies with different latency profiles.
+
 ## Ownership and deadlines
 
 | State | Capacity held until completion or drop |

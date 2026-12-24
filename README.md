@@ -129,6 +129,45 @@ Choose a threshold above normal slot holding time. The example uses
 20 ms for a synthetic 10 ms operation. Unpolled grants count toward age,
 queued time does not. The rule covers every route of the tenant.
 
+### Adjust concurrency per upstream
+
+**Available on main, unreleased.** Use `AdaptivePool::with_upstream_policies`
+to give different APIs independent limits. In this example the first API
+keeps four slots as its ceiling. The second starts at 12 and can use
+between 4 and 24 of the 32 shared slots.
+
+```rust
+use std::time::Duration;
+use yuzuriha::{AdaptivePool, Tenant, TenantPolicy, UpstreamPolicy};
+
+let tenant = Tenant { base: 4, max: 32, weight: 1, queue: 8, routes: vec![4, 24] };
+let pool = AdaptivePool::with_upstream_policies(
+    32,
+    vec![
+        UpstreamPolicy::Fixed(4),
+        UpstreamPolicy::Dynamic {
+            min: 4, initial: 12, max: 24, target: Duration::from_millis(60),
+        },
+    ],
+    vec![(tenant, TenantPolicy::Fixed)],
+)?;
+assert_eq!(pool.upstream_limit(1), Some(12));
+# Ok::<(), yuzuriha::UpstreamConfigError>(())
+```
+
+Submit calls with `try_start` as usual. With the second API at capacity
+and room in the pool, 12 successes within 60 ms raise its limit to 13.
+A slower success halves the current limit, down to four. A timeout counts
+only if the operation started with at least 60 ms remaining. Calls already
+in flight keep their slots. The minimum reserves no capacity.
+
+Choose a target above normal service time. Keep local processing outside
+the measured operation. Queue time is excluded, while executor stalls
+during execution count. Cancellation and operation errors leave the
+limit unchanged. Set a safe maximum for each dependency across all pool
+replicas. Run `cargo run --example upstream_limits` to see growth,
+backoff and recovery with a simulated clock.
+
 ## Start with a fixed limit
 
 Use a lane when a dependency has a fixed concurrency budget. Keep the lane

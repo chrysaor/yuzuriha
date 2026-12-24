@@ -1,5 +1,6 @@
 //! Non-preemptive, work-conserving admission for outbound I/O.
 //! Tenant and upstream IDs are stable indices assigned by the trusted host.
+mod upstream;
 use crate::Failure;
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -11,6 +12,8 @@ use tokio::{
     sync::oneshot,
     time::{Instant, timeout_at},
 };
+use upstream::{Controller, Feedback};
+pub use upstream::{UpstreamConfigError, UpstreamPolicy};
 
 /// Concurrency and queue policy for one tenant.
 #[derive(Clone, Debug)]
@@ -133,11 +136,12 @@ struct State {
     active: usize,
     upstream_limits: Vec<usize>,
     upstream_used: Vec<usize>,
+    controls: Vec<Option<Controller>>,
     tenants: Vec<Account>,
     cursor: usize,
     next_id: u64,
     // Tracks a promoted ticket even if its receiver is concurrently dropped.
-    promoted: HashMap<u64, Instant>,
+    promoted: HashMap<u64, Reservation>,
     waiting: usize,
 }
 
@@ -146,10 +150,17 @@ struct Ticket {
     tenant: usize,
     upstream: usize,
     grant: Grant,
+    feedback: Feedback,
+}
+
+#[derive(Clone, Copy)]
+struct Reservation {
+    start: Instant,
+    epoch: u64,
 }
 
 enum Grant {
-    Direct(Instant),
+    Direct(Reservation),
     Queued(u64),
 }
 
@@ -230,6 +241,7 @@ impl AdaptivePool {
             active: 0,
             upstream_limits,
             upstream_used: vec![0; n],
+            controls: Vec::new(),
             tenants,
             cursor: 0,
             next_id: 0,
@@ -300,22 +312,38 @@ impl AdaptivePool {
     {
         let (ticket, receiver) = self.admit(tenant, upstream, deadline)?;
         Ok(async move {
-            let _ticket = ticket;
-            let work = async move {
+            let mut ticket = ticket;
+            let mut started = None;
+            let dynamic = !matches!(ticket.feedback, Feedback::Fixed);
+            let work = async {
                 let wait = match receiver {
                     Some(ready) => Some(ready.await.map_err(|_| Failure::Deadline)?),
                     None => None,
                 };
                 // timeout_at can poll an immediately ready future after the deadline.
-                if Instant::now() >= deadline {
+                let now = Instant::now();
+                if now >= deadline {
                     return Err(Failure::Deadline);
+                }
+                if dynamic {
+                    started = Some(now);
                 }
                 operation(wait).await.map_err(Failure::Upstream)
             };
-            match timeout_at(deadline, work).await {
-                Ok(value) if Instant::now() < deadline => value,
+            let outcome = timeout_at(deadline, work).await;
+            let now = Instant::now();
+            let result = match outcome {
+                Ok(value) if now < deadline => value,
                 _ => Err(Failure::Deadline),
+            };
+            if let Some(start) = started {
+                ticket.feedback = match &result {
+                    Ok(_) => Feedback::Success(now - start),
+                    Err(Failure::Deadline) => Feedback::Timeout(deadline - start),
+                    Err(Failure::Upstream(_)) => Feedback::Neutral,
+                };
             }
+            result
         })
     }
 
@@ -338,7 +366,13 @@ impl AdaptivePool {
         if *cap == 0 {
             return Err(AdmissionError::Disabled);
         }
+        let dynamic = s.controls.get(upstream).is_some_and(Option::is_some);
         let ticket = |grant| Ticket {
+            feedback: if dynamic {
+                Feedback::Neutral
+            } else {
+                Feedback::Fixed
+            },
             pool: self.clone(),
             tenant,
             upstream,
@@ -347,8 +381,8 @@ impl AdaptivePool {
         // Every release fills eligible queued work while holding this same lock.
         // A new feasible job can therefore bypass only currently blocked routes.
         if s.can_run(tenant, upstream, now) {
-            s.reserve(tenant, upstream, now);
-            return Ok((ticket(Grant::Direct(now)), None));
+            let reservation = s.reserve(tenant, upstream, now);
+            return Ok((ticket(Grant::Direct(reservation)), None));
         }
 
         let a = &s.tenants[tenant];
@@ -379,7 +413,7 @@ impl State {
             && a.by_route[u] < a.cfg.routes[u]
     }
 
-    fn reserve(&mut self, t: usize, u: usize, now: Instant) {
+    fn reserve(&mut self, t: usize, u: usize, now: Instant) -> Reservation {
         debug_assert!(self.can_run(t, u, now));
         if let Some(ages) = &mut self.tenants[t].ages {
             *ages.starts.entry(now).or_default() += 1;
@@ -388,6 +422,14 @@ impl State {
         self.upstream_used[u] += 1;
         self.tenants[t].used += 1;
         self.tenants[t].by_route[u] += 1;
+        Reservation {
+            start: now,
+            epoch: self
+                .controls
+                .get(u)
+                .and_then(Option::as_ref)
+                .map_or(0, |c| c.epoch),
+        }
     }
 
     // Compare the normalized occupancy AFTER granting the next slot. Use
@@ -448,9 +490,9 @@ impl State {
             };
             let job = self.tenants[t].queue.remove(i).unwrap();
             self.waiting -= 1;
-            self.reserve(t, job.upstream, now);
+            let reservation = self.reserve(t, job.upstream, now);
             self.cursor = (t + 1) % self.tenants.len();
-            self.promoted.insert(job.id, now);
+            self.promoted.insert(job.id, reservation);
             notifications.push((job.wake, now - job.enqueued));
         }
         notifications
@@ -462,7 +504,7 @@ impl Drop for Ticket {
         let mut s = self.pool.0.lock().unwrap();
         let t = self.tenant;
         let u = self.upstream;
-        let start = match self.grant {
+        let Reservation { start, epoch } = match self.grant {
             Grant::Direct(start) => start,
             Grant::Queued(id) => match s.promoted.remove(&id) {
                 Some(start) => start,
@@ -482,6 +524,18 @@ impl Drop for Ticket {
             *count -= 1;
             if *count == 0 {
                 ages.starts.remove(&start);
+            }
+        }
+        // Adjust before promotion so a cut cannot leak a replacement slot.
+        if !matches!(self.feedback, Feedback::Fixed) {
+            let saturated = s.upstream_used[u] == s.upstream_limits[u] && s.active < s.limit;
+            let State {
+                controls,
+                upstream_limits,
+                ..
+            } = &mut *s;
+            if let Some(controller) = &mut controls[u] {
+                controller.observe(&mut upstream_limits[u], epoch, saturated, &self.feedback);
             }
         }
         s.active -= 1;
