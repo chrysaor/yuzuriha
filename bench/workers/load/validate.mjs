@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { outagePolicies, noReserve, phases, summarize, usesQueue } from './trace.mjs';
+import { holdPolicies, outagePolicies, noReserve, phases, summarize, usesQueue } from './trace.mjs';
 
 // Derive the expected length and elapsed floor from the caller's fixed trace.
 export function validateTrial(row, jobs) {
@@ -13,11 +13,16 @@ export function validateTrial(row, jobs) {
   for (const [i, reply] of row.replies.entries()) {
     if (outagePolicies.includes(row.policy)) {
       const state = reply.circuit;
-      assert.ok(['pass', 'expired', 'blocked', 'probe'].includes(state));
-      if (state === 'blocked' || state === 'probe') assert.equal(row.policy, 'apiBreaker');
-      if (state === 'blocked' || state === 'expired') {
+      assert.ok(['pass', 'expired', 'blocked', 'probe', 'full', 'holdEnd', 'resumed'].includes(state));
+      if (state === 'blocked') assert.equal(row.policy, 'apiBreaker');
+      if (state === 'probe') assert.ok(holdPolicies.includes(row.policy));
+      if (['full', 'holdEnd', 'resumed'].includes(state)) {
+        assert.ok(row.policy === 'hold4' || row.policy === 'hold8');
+      }
+      if (state === 'holdEnd') assert.ok(['rejected', 'deadline'].includes(reply.result));
+      if (['blocked', 'full', 'expired'].includes(state)) {
         assert.equal(reply.wait_us, 0);
-        assert.equal(reply.result, state === 'blocked' ? 'rejected' : 'deadline');
+        assert.equal(reply.result, state === 'expired' ? 'deadline' : 'rejected');
       }
     } else assert.equal(reply.circuit, undefined);
     if (reply.result === 'budget') assert.ok(['apiFixed', 'apiLearned', 'reserve15', 'reserve45'].includes(row.policy));

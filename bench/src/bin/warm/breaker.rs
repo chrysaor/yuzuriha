@@ -1,5 +1,9 @@
 //! Per-upstream admission in the single-process benchmark host.
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::Notify;
 use tokio::time::{Duration, Instant};
 
 const COOLDOWN: Duration = Duration::from_millis(25);
@@ -13,6 +17,7 @@ enum Phase {
 struct Circuit {
     generation: u64,
     phase: Phase,
+    waiting: VecDeque<(usize, Arc<Notify>)>,
 }
 
 impl Default for Circuit {
@@ -20,6 +25,7 @@ impl Default for Circuit {
         Self {
             generation: 0,
             phase: Phase::Closed(0),
+            waiting: VecDeque::new(),
         }
     }
 }
@@ -33,11 +39,83 @@ pub struct Permit {
     pub probe: bool,
 }
 
+pub struct Waiting {
+    breaker: Breaker,
+    turn: Arc<Notify>,
+}
+
+impl Waiting {
+    // The caller holds the FIFO turn until synchronous pool admission.
+    pub async fn ready(&self, until: Instant) -> Option<Permit> {
+        loop {
+            {
+                let state = self.breaker.0.lock().unwrap();
+                if Instant::now() >= until {
+                    return None;
+                }
+                if matches!(state.phase, Phase::Closed(_))
+                    && state
+                        .waiting
+                        .front()
+                        .is_some_and(|(_, n)| Arc::ptr_eq(n, &self.turn))
+                {
+                    return Some(Permit {
+                        breaker: self.breaker.clone(),
+                        generation: state.generation,
+                        probe: false,
+                    });
+                }
+            }
+            tokio::time::timeout_at(until, self.turn.notified())
+                .await
+                .ok()?;
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut state = self.breaker.0.lock().unwrap();
+        state.waiting.retain(|(_, n)| !Arc::ptr_eq(n, &self.turn));
+        let wake = state.next_turn();
+        drop(state);
+        if let Some(turn) = wake {
+            turn.notify_one();
+        }
+    }
+}
+
+impl Circuit {
+    fn next_turn(&self) -> Option<Arc<Notify>> {
+        if !matches!(self.phase, Phase::Closed(_)) {
+            return None;
+        }
+        self.waiting.front().map(|(_, n)| n.clone())
+    }
+}
+
 impl Breaker {
+    pub fn hold(&self, tenant: usize, limit: usize) -> Option<Waiting> {
+        let mut state = self.0.lock().unwrap();
+        if state.waiting.iter().filter(|(t, _)| *t == tenant).count() >= limit {
+            return None;
+        }
+        let turn = Arc::new(Notify::new());
+        state.waiting.push_back((tenant, turn.clone()));
+        Some(Waiting {
+            breaker: self.clone(),
+            turn,
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().unwrap().waiting.is_empty()
+    }
+
     pub fn admit(&self) -> Option<Permit> {
         let mut state = self.0.lock().unwrap();
         let probe = match state.phase {
-            Phase::Closed(_) => false,
+            Phase::Closed(_) if state.waiting.is_empty() => false,
             Phase::Open(until) if Instant::now() >= until => {
                 state.phase = Phase::Probing;
                 true
@@ -65,6 +143,11 @@ impl Permit {
             Phase::Probing if success => {
                 state.generation += 1;
                 state.phase = Phase::Closed(0);
+                let wake = state.next_turn();
+                drop(state);
+                if let Some(turn) = wake {
+                    turn.notify_one();
+                }
             }
             _ => {
                 state.generation += 1;
@@ -91,6 +174,55 @@ impl Drop for Permit {
 mod tests {
     use super::*;
     use tokio::time::advance;
+
+    #[tokio::test(start_paused = true)]
+    async fn bounded_fifo_survives_failed_probe_and_cancelled_head() {
+        let b = Breaker::default();
+        trip(&b);
+        let head = b.hold(0, 1).unwrap();
+        assert!(b.hold(0, 1).is_none());
+        let second = b.hold(1, 1).unwrap();
+        let other = Breaker::default();
+        assert!(other.admit().is_some());
+        let until = Instant::now() + Duration::from_millis(90);
+        advance(COOLDOWN).await;
+        b.admit().unwrap().complete(false);
+        let mut next = Box::pin(async move { second.ready(until).await });
+        tokio::select! {
+            biased;
+            _ = &mut next => panic!("failed probe released a waiter"),
+            _ = advance(COOLDOWN) => {}
+        }
+        b.admit().unwrap().complete(true);
+        assert!(b.admit().is_none());
+        tokio::select! {
+            biased;
+            _ = &mut next => panic!("skipped FIFO head"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(head);
+        assert!(!next.await.unwrap().probe);
+        assert!(b.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unpolled_drop_and_expiry_do_not_consume_a_probe() {
+        let b = Breaker::default();
+        trip(&b);
+        let until = Instant::now() + COOLDOWN;
+        let ticket = b.hold(0, 1).unwrap();
+        drop(async move { ticket.ready(until).await });
+        let ticket = b.hold(0, 1).unwrap();
+        let next = b.hold(1, 1).unwrap();
+        assert!(ticket.ready(until).await.is_none());
+        drop(ticket);
+        let probe = b.admit().unwrap();
+        assert!(probe.probe);
+        probe.complete(true);
+        assert!(next.ready(until).await.is_none());
+        drop(next);
+        assert!(b.is_empty());
+    }
 
     fn trip(b: &Breaker) {
         for _ in 0..3 {

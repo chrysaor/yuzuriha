@@ -141,8 +141,8 @@ $(LOAD_TARGETS):
 	@node bench/workers/load/policy-check.mjs
 	@node bench/workers/load/run.mjs --$(patsubst load-%,%,$@)
 
-.PHONY: load-limited load-limited-smoke load-linux-smoke load-linux-sustained load-linux-width load-linux-peer load-linux-symmetric load-linux-reserve load-linux-learned load-linux-split load-linux-stalls load-linux-equal load-linux-live load-linux-fresh load-linux-breaker load-limited-sustained load-limited-policy load-limited-queue load-limited-headroom
-load-limited load-limited-smoke load-linux-smoke load-linux-sustained load-linux-width load-linux-peer load-linux-symmetric load-linux-reserve load-linux-learned load-linux-split load-linux-stalls load-linux-equal load-linux-live load-linux-fresh load-linux-breaker load-limited-sustained load-limited-policy load-limited-queue load-limited-headroom:
+.PHONY: load-limited load-limited-smoke load-linux-smoke load-linux-sustained load-linux-width load-linux-peer load-linux-symmetric load-linux-reserve load-linux-learned load-linux-split load-linux-stalls load-linux-equal load-linux-live load-linux-fresh load-linux-breaker load-linux-hold load-limited-sustained load-limited-policy load-limited-queue load-limited-headroom
+load-limited load-limited-smoke load-linux-smoke load-linux-sustained load-linux-width load-linux-peer load-linux-symmetric load-linux-reserve load-linux-learned load-linux-split load-linux-stalls load-linux-equal load-linux-live load-linux-fresh load-linux-breaker load-linux-hold load-limited-sustained load-limited-policy load-limited-queue load-limited-headroom:
 	@node bench/workers/load/check.mjs
 	@sh bench/workers/load/limited.sh --$(patsubst load-%,%,$@)
 

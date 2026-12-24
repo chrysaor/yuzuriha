@@ -207,11 +207,17 @@ async fn main() {
     let adaptive_queue = fresh || flag.as_deref() == Some("--liveQueue");
     let mut recovery: [Recovery; 2] = Default::default();
     let mut live: [LiveLookups; 2] = Default::default();
-    let outage = matches!(
-        flag.as_deref(),
-        Some("--apiShared" | "--apiCap" | "--apiBreaker")
-    );
-    let protected = flag.as_deref() == Some("--apiBreaker");
+    let hold_limit = match flag.as_deref() {
+        Some("--hold4") => 4,
+        Some("--hold8") => 8,
+        _ => 0,
+    };
+    let outage = hold_limit > 0
+        || matches!(
+            flag.as_deref(),
+            Some("--apiShared" | "--apiCap" | "--apiBreaker")
+        );
+    let protected = hold_limit > 0 || flag.as_deref() == Some("--apiBreaker");
     let breakers: [breaker::Breaker; 2] = Default::default();
     let split = outage
         || adaptive_queue
@@ -325,7 +331,9 @@ async fn main() {
         };
         let Some(line) = line else { break };
         if line == "limits" && split {
-            if outage {
+            if hold_limit > 0 {
+                println!("{cap} {first_queue} {queue} {result_limit} {api_cap} {hold_limit}");
+            } else if outage {
                 println!("{cap} {first_queue} {queue} {result_limit} {api_cap}");
             } else {
                 println!("{cap} {first_queue} {queue} {result_limit}");
@@ -346,6 +354,8 @@ async fn main() {
                         (8, None) if adaptive_queue && cap == 16 && first_queue == 8 => "liveQueue",
                         (8, None) if split && cap == 16 && first_queue == 8 => "equal8",
                         (16, None) if split && cap == 16 && first_queue == 4 => "peerWait16",
+                        (4, None) if hold_limit == 4 && api_cap == 12 => "hold4",
+                        (4, None) if hold_limit == 8 && api_cap == 12 => "hold8",
                         (4, None) if protected && api_cap == 12 => "apiBreaker",
                         (4, None) if outage && api_cap == 12 => "apiCap",
                         (4, None) if outage && api_cap == 16 => "apiShared",
@@ -416,12 +426,18 @@ async fn main() {
             }
             sample
         });
+        let mut waiting = None;
         let permit = if protected && now < due {
-            let Some(permit) = breakers[api].admit() else {
-                println!("{id} rejected 0 0 blocked");
-                continue;
-            };
-            Some(permit)
+            let permit = breakers[api].admit();
+            if permit.is_none() {
+                waiting = breakers[api].hold(tenant, hold_limit);
+                if waiting.is_none() {
+                    let reason = if hold_limit == 0 { "blocked" } else { "full" };
+                    println!("{id} rejected 0 0 {reason}");
+                    continue;
+                }
+            }
+            permit
         } else {
             None
         };
@@ -500,9 +516,12 @@ async fn main() {
             result
         };
         if mode == "adaptive" {
-            match pool.try_start(tenant, api, at, op) {
-                Ok(job) => {
-                    jobs.spawn(async move {
+            let held = waiting.is_some();
+            let submit = move |pool: &AdaptivePool,
+                               permit: Option<breaker::Permit>,
+                               telemetry: String| {
+                match pool.try_start(tenant, api, at, op) {
+                    Ok(job) => Some(async move {
                         let result = if let Some((slot, cpu)) = reservation {
                             let network = async {
                                 let outcome = job.await;
@@ -549,11 +568,50 @@ async fn main() {
                                 .as_micros()
                         });
                         report(id, result, wait, &telemetry);
-                    });
+                    }),
+                    Err(error @ (AdmissionError::QueueFull | AdmissionError::Expired)) => {
+                        let result = if error == AdmissionError::Expired {
+                            "deadline"
+                        } else {
+                            "rejected"
+                        };
+                        if held {
+                            println!(
+                                "{id} {result} {}{telemetry}",
+                                submitted.elapsed().as_micros()
+                            );
+                        } else {
+                            println!("{id} {result}{immediate}{telemetry}");
+                        }
+                        None
+                    }
+                    Err(error) => panic!("{error}"),
                 }
-                Err(AdmissionError::QueueFull) => println!("{id} rejected{immediate}{telemetry}"),
-                Err(AdmissionError::Expired) => println!("{id} deadline{immediate}{telemetry}"),
-                Err(error) => panic!("{error}"),
+            };
+            if let Some(ticket) = waiting {
+                let pool = pool.clone();
+                jobs.spawn(async move {
+                    let until = at.min(submitted + Duration::from_millis(50));
+                    let Some(grant) = ticket.ready(until).await else {
+                        let result = if Instant::now() >= at {
+                            "deadline"
+                        } else {
+                            "rejected"
+                        };
+                        println!(
+                            "{id} {result} {} 0 holdEnd",
+                            submitted.elapsed().as_micros()
+                        );
+                        return;
+                    };
+                    let job = submit(&pool, Some(grant), " 0 resumed".to_owned());
+                    drop(ticket);
+                    if let Some(job) = job {
+                        job.await;
+                    }
+                });
+            } else if let Some(job) = submit(&pool, permit, telemetry) {
+                jobs.spawn(job);
             }
         } else if let Ok(permit) = slots.clone().try_acquire_owned() {
             let local = if guard && tenant == 0 {
@@ -582,6 +640,7 @@ async fn main() {
     while let Some(result) = jobs.join_next().await {
         result.unwrap();
     }
+    assert!(breakers.iter().all(breaker::Breaker::is_empty));
     for mut lookups in live {
         assert_eq!(lookups.sample(Instant::now()), (8, 0));
         assert!(lookups.0.is_empty());

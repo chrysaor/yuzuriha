@@ -4,7 +4,9 @@ export const budget = 100;
 export const phases = ['normal', 'skew', 'stall', 'recovery', 'slow'];
 export const modes = ['adaptive', 'tokio', 'node'];
 
-export const outagePolicies = ['apiShared', 'apiCap', 'apiBreaker'];
+const breakerPolicies = ['apiShared', 'apiCap', 'apiBreaker'];
+export const holdPolicies = ['apiBreaker', 'hold4', 'hold8'];
+export const outagePolicies = [...new Set([...breakerPolicies, ...holdPolicies])];
 export const route = id => Math.floor(id / 8) % 2;
 
 export function trace(count, interval, outage = false) {
@@ -78,6 +80,8 @@ export const stallLimits = new Map([
   ['apiShared', '16 4 4 32 16'],
   ['apiCap', '16 4 4 32 12'],
   ['apiBreaker', '16 4 4 32 12'],
+  ['hold4', '16 4 4 32 12 4'],
+  ['hold8', '16 4 4 32 12 8'],
 ]);
 export const noReserve = policy => splitPolicies.includes(policy) || stallLimits.has(policy);
 export const usesQueue = policy => noReserve(policy) || [...apiPolicies, 'reserve15', 'reserve45', 'symmetric4', 'queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
@@ -99,8 +103,11 @@ export function profile(flag) {
       return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
+    case '--linux-hold':
+      return { service: 'adaptive', selected: holdPolicies, interval: 1,
+        limited: true, rounds: 20, phaseCount: 1000, linux: true };
     case '--linux-breaker':
-      return { service: 'adaptive', selected: outagePolicies, interval: 1,
+      return { service: 'adaptive', selected: breakerPolicies, interval: 1,
         limited: true, rounds: 20, phaseCount: 1000, linux: true };
     case '--linux-fresh':
       return { service: 'adaptive', selected: ['split16', 'liveQueue', 'freshQueue'], interval: 1,

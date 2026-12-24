@@ -1744,3 +1744,36 @@ rejections during the outage by 95.1% against sharing, but API 1 lost
 Neither variant passed all criteria. Keep the breaker experimental.
 A shared breaker assumes a common upstream failure domain. Tenant-specific
 faults need separate evaluation before sharing state across tenants.
+
+## Bounded waiting behind an open circuit
+
+For #76 run `make load-linux-hold > target/hold.jsonl` and then
+`node bench/workers/load/sustained.mjs --linux-hold < target/hold.jsonl`.
+Use the #75 two-API outage, 16 shared slots, API 1 cap of 12, four
+pool waiters and 32 result reservations per tenant. Run 20 randomized
+triples at 1,000 arrivals/s. Compare immediate refusal (apiBreaker)
+with four (hold4) or eight (hold8) additional waiting places per
+tenant per API. Only the benchmark host changes.
+
+Requests denied by the breaker can reserve a place synchronously in
+a per-API FIFO, subject to their own tenant limit. Each holds a bounded
+result reservation but no network or CPU grant. Wait at most 50 ms
+within the original scheduled 100 ms deadline. The queue cannot
+trigger a probe. As in #75, one new arrival after cooldown may probe
+even when the FIFO is full. A successful probe wakes the head. Each
+waiter releases its turn after synchronous pool admission or on drop.
+New arrivals cannot bypass the drain. Completion order can differ.
+A failed probe keeps the circuit open. No request is retried.
+
+Record full queues as `full`, hold expiry as `holdEnd` and attempted
+pool admission after release as `resumed`. A resumed request can still
+fail pool admission or miss its deadline. Count timely refusals as
+rejections and every late outcome as a deadline. The scenario is fixed
+at scheduled arrival, so a held fault injection still stalls or cancels
+if dispatched after recovery. Report actual deliveries separately.
+
+Against immediate refusal, require fewer eligible rejections, more
+API 1 recovery deliveries, no increase in API 0 outage rejections or
+total deadlines, no loss of either tenant's timely deliveries and a
+paired delivery ratio lower 95% bound of at least 0.99. Report p99 of
+successful recovery calls and waiting costs even if these criteria pass.

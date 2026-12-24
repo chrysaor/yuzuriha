@@ -9,11 +9,12 @@ import { route, stallLimits, profile, modes, phases, trace, summarize } from './
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--linux-breaker', '--linux-fresh', '--linux-live', '--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+assert.ok(['--linux-hold', '--linux-breaker', '--linux-fresh', '--linux-live', '--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
 const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
 const reserve = flag === '--linux-reserve' || flag === '--linux-learned';
 const equal = flag === '--linux-fresh' || flag === '--linux-live' || flag === '--linux-equal';
-const outage = flag === '--linux-breaker';
+const hold = flag === '--linux-hold';
+const outage = hold || flag === '--linux-breaker';
 const stalls = outage || equal || flag === '--linux-stalls';
 const split = stalls || flag === '--linux-split';
 const byTenant = split || reserve || flag === '--linux-peer' || flag === '--linux-symmetric';
@@ -80,6 +81,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
     }
     if (outage) {
+      if (hold) {
+        record.holds = Object.fromEntries(['full', 'holdEnd', 'resumed'].map(state => {
+          const subset = replies.filter(r => r.circuit === state);
+          const ids = new Set(subset.map(r => r.id));
+          return [state, summarize(jobs.filter(job => ids.has(job.id)), subset)];
+        }));
+      }
       record.repliesBlocked = replies.filter(r => r.circuit === 'blocked').length;
       record.apiPhases = [0, 1].map(api => Object.fromEntries(phases.map(phase => {
         const matches = job => route(job.id) === api && job.phase === phase;
@@ -190,9 +198,12 @@ if (process.exitCode) {
       console.error(candidate + ' / ' + control, JSON.stringify({
         ratio,
         meetsCriteria: ratio !== null && ratio.ci95[0] >= .99 &&
-          trial.stats.healthyRejected < base.stats.healthyRejected &&
-          trial.stats.eligibleRejected <= base.stats.eligibleRejected &&
-          trial.stats.recoveryDelivered >= base.stats.recoveryDelivered &&
+          (hold ? trial.stats.healthyRejected <= base.stats.healthyRejected &&
+            trial.stats.eligibleRejected < base.stats.eligibleRejected &&
+            trial.stats.recoveryDelivered > base.stats.recoveryDelivered :
+            trial.stats.healthyRejected < base.stats.healthyRejected &&
+            trial.stats.eligibleRejected <= base.stats.eligibleRejected &&
+            trial.stats.recoveryDelivered >= base.stats.recoveryDelivered) &&
           trial.outcomes.deadline <= base.outcomes.deadline &&
           trial.tenants.every((tenant, i) => tenant.delivered >= base.tenants[i].delivered),
       }));
