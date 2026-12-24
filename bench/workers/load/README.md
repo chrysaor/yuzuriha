@@ -1180,3 +1180,46 @@ arrivals/s. Favor a reserve only with fewer deadlines, no increase in
 combined deadline and rejection outcomes, no loss of timely replies
 for either tenant and a lower paired 95% delivery ratio bound of at
 least 0.99. This experiment changes the benchmark host only.
+
+### Execution reserve results, 2026-12-24 KST
+
+The [ARM64 run](https://github.com/chrysaor/yuzuriha/actions/runs/51472870055)
+used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-N2 vCPUs and
+16,324,084 KiB of RAM. The same pinned Linux images, separate generator
+and service CPU affinities, and 256 MiB container limits as #67 applied.
+Rust release fixture SHA-256
+`9ce25e0433ea733fc2ed660585856dd13ef37540943a44c5c7d659ef19a8122b`.
+
+The [raw data](linux-reserve.jsonl.gz) covers 300,000 arrivals in 60
+complete trials with no replacements. Maximum clock offset change was
+1 ms. Local replay matched the runner summary byte for byte. To replay,
+pipe `gzip -dc bench/workers/load/linux-reserve.jsonl.gz` into
+`node bench/workers/load/sustained.mjs --linux-reserve`.
+
+Medians across trials. Successful p99 starts at scheduled arrival.
+Wait p99 includes the time until operation entry, refusal or expiry.
+
+| Reserve | Timely replies/s | Successful p99 ms | Tenant 0 / 1 wait p99 ms | CPU µs/delivery | Final RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| None | 838.87 | 70.59 | 78.51 / 7.82 | 54.83 | 784 |
+| 15 ms | 839.31 | 70.59 | 79.16 / 7.63 | 54.97 | 784 |
+| 45 ms | 837.84 | 70.30 | 54.70 / 6.70 | 55.29 | 784 |
+
+| Reserve | Tenant | Delivered | Deadline | Cancelled | Rejected | Of which budget refusals |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| None | 0 | 42,934 | 2,540 | 874 | 11,652 | 0 |
+| None | 1 | 41,743 | 0 | 0 | 257 | 0 |
+| 15 ms | 0 | 42,912 | 2,533 | 867 | 11,688 | 0 |
+| 15 ms | 1 | 41,789 | 0 | 0 | 211 | 0 |
+| 45 ms | 0 | 42,714 | 2,225 | 777 | 12,284 | 774 |
+| 45 ms | 1 | 41,897 | 0 | 0 | 103 | 0 |
+
+The 15 ms reserve never triggered. Its median paired delivery ratio
+was 1.00028 (95% bootstrap interval 0.99943–1.00191), with 22 fewer
+timely deliveries for tenant 0. The 45 ms ratio was 0.99887
+(0.99708–1.00025). All 774 budget refusals reached the caller before
+the deadline. Compared with no reserve, deadlines fell by 315 but
+rejections rose by 478. Combined losses increased by 163 and tenant 0
+lost 220 timely replies. Neither reserve passed the adoption criteria.
+These counts compare separate trials and cannot identify the outcome
+of any individual request under another policy.

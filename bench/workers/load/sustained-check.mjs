@@ -84,3 +84,15 @@ replay(rows => {
   const queued = rows.find(row => row.policy === 'symmetric4');
   queued.replies[0].wait_us = -1;
 }, 1, '--linux-symmetric', symmetric);
+
+const reserve = readLines('linux-reserve.jsonl.gz');
+replay(() => {}, 0, '--linux-reserve', reserve);
+replay(rows => rows.pop(), 1, '--linux-reserve', reserve);
+replay(rows => {
+  const baseline = rows.find(row => row.policy === 'symmetric4');
+  baseline.replies.find(reply => reply.result === 'rejected').result = 'budget';
+}, 1, '--linux-reserve', reserve);
+replay(rows => {
+  const refusal = rows.flatMap(row => row.replies).find(reply => reply.result === 'budget');
+  refusal.wait_us = -1;
+}, 1, '--linux-reserve', reserve);
