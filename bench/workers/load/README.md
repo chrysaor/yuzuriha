@@ -1532,3 +1532,52 @@ with both routes spanning the network pool. No task switch occurs
 between inspecting the queue and submitting the job. A snapshot alone
 cannot enforce an atomic bound across multiple producers. The fixed
 eight-place pool queue remains the hard limit. No runtime API changes.
+
+### Live queue results, 2026-12-24 KST
+
+The [ARM64 run](https://github.com/chrysaor/yuzuriha/actions/runs/51509315454)
+at `c5d4ca8` used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-N2
+vCPUs and 16,324,084 KiB RAM. The pinned #72 images used separate cores
+(service 0, generator 1) with 256 MiB each. Release fixture SHA-256
+`b25374539864661e81507fc8a5b60fdb5f28f4d06e156a0749990f2bb7bf1b54`.
+Maximum clock offset change was 1 ms. All 60 trials completed. Local
+replay matched the runner summary byte for byte.
+
+```sh
+gzip -dc bench/workers/load/linux-live.jsonl.gz | node bench/workers/load/sustained.mjs --linux-live
+```
+
+Each arm received 100,000 arrivals. Rates, successful recovery p99 and
+final service RSS are trial medians. Final RSS does not measure peak use.
+
+| Queue | Timely/s | Delivered T0 / T1 | Rejected | Deadline | Cancelled | Recovery p99 ms | Final RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 887.90 | 47,774 / 41,746 | 7,257 | 2,379 | 844 | 26.45 | 916 |
+| 8 | 890.09 | 47,760 / 41,995 | 6,290 | 2,913 | 1,042 | 36.95 | 920 |
+| Live | 886.34 | 47,385 / 41,995 | 6,780 | 2,844 | 996 | 27.96 | 924 |
+
+Exclude only the 10,000 injected stalls and cancellations for tenant 0
+when counting calls capable of success. Each of the last two columns
+covers 10,000 arrivals within the remaining 90,000.
+
+| Queue | Eligible delivered | Eligible rejected | Eligible deadline | T1 stall rejections | T0 recovery deliveries |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | 89,520 | 480 | 0 | 254 | 9,774 |
+| 8 | 89,755 | 241 | 4 | 5 | 9,760 |
+| Live | 89,380 | 620 | 0 | 5 | 9,385 |
+
+The live limit fell to four for 5,537 arrivals during the tenant 0
+stall and 669 during its recovery. It stayed at eight for every tenant 1
+arrival. Of the 615 tenant 0 recovery rejections, 589 occurred under the
+lower limit and 26 under the higher one. These counts describe observed
+limits and do not establish what would have happened to each request
+under another policy.
+
+Compared with four, the live queue gained 249 timely peer deliveries
+during the fault but lost 389 deliveries during recovery. Total deadlines
+rose by 465. Median paired delivery ratios against four were 0.99798
+for live (95% bootstrap interval 0.99683–0.99988) and 1.00223 for eight
+(1.00110–1.00344). Live against eight was 0.99454 (0.99425–0.99702).
+Neither candidate passed all criteria. Keep the fixed four baseline.
+A slow outstanding lookup can outlast the fault and constrain new,
+healthy requests during recovery.

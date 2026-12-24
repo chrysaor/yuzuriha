@@ -40,6 +40,11 @@ function replay(change, expected, flag = '--limited-smoke', pilot = lines) {
         assert.equal(record.tenantPhases[0].stall.delivered, 0);
         assert.equal(record.tenantPhases[1].stall.cancelled, 0);
       }
+      if (record.policy === 'liveQueue') {
+        assert.ok(record.constrained[0].stall > 0);
+        assert.equal(record.constrained[1].stall, 0);
+        assert.equal(record.constrained[0].slow, 0);
+      }
       assert.ok(record.lag_max_ms >= record.lag_p99_ms);
     }
   }
@@ -144,3 +149,14 @@ replay(rows => {
 replay(rows => {
   rows.find(row => row.policy === 'equal8').limits = '16 8 4 32';
 }, 1, '--linux-equal', equal);
+
+const live = readLines('linux-live.jsonl.gz');
+replay(() => {}, 0, '--linux-live', live);
+replay(rows => {
+  const candidate = rows.find(row => row.policy === 'liveQueue');
+  candidate.replies.find(r => r.queue_limit === 4).oldest_us = 49_999;
+}, 1, '--linux-live', live);
+replay(rows => {
+  const candidate = rows.find(row => row.policy === 'liveQueue');
+  delete candidate.replies[0].queue_limit;
+}, 1, '--linux-live', live);
