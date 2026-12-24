@@ -97,3 +97,12 @@ replay(rows => {
   refusal.wait_us = -1;
 }, 1, '--linux-reserve', reserve);
 replay(() => {}, 1, '--linux-learned', readLines('linux-learned-preflight.jsonl.gz'));
+
+const learned = readLines('linux-learned.jsonl.gz');
+replay(() => {}, 0, '--linux-learned', learned);
+replay(rows => {
+  rows.find(row => row.policy === 'apiLearned').replies[0].reserve_ms = 46;
+}, 1, '--linux-learned', learned);
+replay(rows => {
+  delete rows.find(row => row.policy === 'apiFixed').replies[0].reserve_ms;
+}, 1, '--linux-learned', learned);

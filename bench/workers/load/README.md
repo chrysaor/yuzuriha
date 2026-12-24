@@ -1269,3 +1269,42 @@ failed before sending any measured requests. The worker returned the
 command-line prefix on all three policy names. Keep the [failed
 handshakes](linux-learned-preflight.jsonl.gz) separate and restart the
 entire study after testing the worker protocol locally.
+
+### Per-API results, 2026-12-24 KST
+
+The [complete ARM64 run](https://github.com/chrysaor/yuzuriha/actions/runs/51477566184)
+at `5e170e4` used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-N2
+vCPUs and 16,324,084 KiB RAM. The service and generator ran on separate
+cores (0 and 1), each with 256 MiB, using the pinned #68 images.
+Release fixture SHA-256
+`1dec0e3e9a752e7ee553da31a1df0a1b882ed0efacbd6a8abc24953b8d0c6826`.
+Maximum clock offset change was 1 ms. All 60 trials completed. Local
+replay matched the runner summary byte for byte.
+
+```sh
+gzip -dc bench/workers/load/linux-learned.jsonl.gz | node bench/workers/load/sustained.mjs --linux-learned
+```
+
+Each arm received 100,000 arrivals. Rates and successful p99 are medians
+of trial statistics. Rejections include timely budget refusals.
+
+| Policy | Timely replies/s | p99 ms | Delivered | Deadline | Cancelled | Rejected | Budget refusals |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| None | 829.13 | 71.63 | 83,798 | 2,395 | 839 | 12,968 | 0 |
+| Fixed | 826.02 | 71.83 | 83,478 | 2,296 | 758 | 13,468 | 330 |
+| Learned | 825.32 | 71.73 | 83,408 | 2,347 | 805 | 13,440 | 250 |
+
+The median of trial median reserves was 11.5 ms for the 5 ms API and
+26 ms for the 20 ms API. Compared with no reserve, learned reserves lost
+368 timely replies for tenant 0 and 22 for tenant 1. Deadlines fell by
+48 while rejections increased by 472. Recovery accounted for 406 extra
+rejections (265 to 671), including only nine direct budget refusals.
+The trace cannot establish why individual slots stayed occupied.
+Neither normal nor skew had any rejections in any arm.
+
+Paired median delivery ratios against no reserve were 0.99567 (95%
+bootstrap interval 0.99452–0.99676) for fixed and 0.99528
+(0.99398–0.99656) for learned. Combined deadline and rejection counts
+rose by 401 and 424 respectively. Neither policy passed. Keep both
+experimental. These synthetic timers measure a particular overload
+pattern and cannot establish production capacity.
