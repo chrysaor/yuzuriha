@@ -4,7 +4,7 @@ mod stages;
 
 use std::{
     sync::{
-        Arc, OnceLock,
+        Arc, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -16,6 +16,38 @@ use tokio::{
     time::{Duration, Instant, sleep, timeout_at},
 };
 use yuzuriha::{AdaptivePool, AdmissionError, Failure, Tenant, TenantPolicy};
+
+// Only the single-threaded driver owns this list. The operation owns the
+// strong reference until lookup completion or cancellation, never through ACK.
+#[derive(Default)]
+struct LiveLookups(Vec<Weak<OnceLock<Instant>>>);
+
+impl LiveLookups {
+    fn track(&mut self) -> Arc<OnceLock<Instant>> {
+        let marker = Arc::new(OnceLock::new());
+        self.0.push(Arc::downgrade(&marker));
+        marker
+    }
+
+    fn sample(&mut self, now: Instant) -> (usize, u128) {
+        let mut oldest = Duration::ZERO;
+        self.0.retain(|weak| {
+            let Some(marker) = weak.upgrade() else {
+                return false;
+            };
+            if let Some(start) = marker.get() {
+                oldest = oldest.max(now.saturating_duration_since(*start));
+            }
+            true
+        });
+        let limit = if oldest >= Duration::from_millis(50) {
+            4
+        } else {
+            8
+        };
+        (limit, oldest.as_micros())
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Stop {
@@ -125,10 +157,20 @@ async fn main() {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
     let flag = std::env::args().nth(2);
-    let split = matches!(
-        flag.as_deref(),
-        Some("--split16" | "--split32" | "--peerWait16" | "--split2048" | "--equal6" | "--equal8")
-    );
+    let adaptive_queue = flag.as_deref() == Some("--liveQueue");
+    let mut live: [LiveLookups; 2] = Default::default();
+    let split = adaptive_queue
+        || matches!(
+            flag.as_deref(),
+            Some(
+                "--split16"
+                    | "--split32"
+                    | "--peerWait16"
+                    | "--split2048"
+                    | "--equal6"
+                    | "--equal8"
+            )
+        );
     let cpu = Arc::new(Semaphore::new(1));
 
     let two_apis = split
@@ -158,7 +200,7 @@ async fn main() {
     let queue = match flag.as_deref() {
         Some("--peerWait16") => 16,
         Some("--equal6") => 6,
-        Some("--equal8") => 8,
+        Some("--equal8" | "--liveQueue") => 8,
         _ if two_apis || reserve_ms.is_some() => 4,
         Some("--queue4" | "--symmetric4") => 4,
         Some("--queue8" | "--peer8" | "--peer16x8") => 8,
@@ -237,6 +279,7 @@ async fn main() {
                 {
                     match (queue, reserve_ms) {
                         (6, None) if split && cap == 16 && first_queue == 6 => "equal6",
+                        (8, None) if adaptive_queue && cap == 16 && first_queue == 8 => "liveQueue",
                         (8, None) if split && cap == 16 && first_queue == 8 => "equal8",
                         (16, None) if split && cap == 16 && first_queue == 4 => "peerWait16",
                         (4, None) if split && cap == 2048 => "split2048",
@@ -295,7 +338,10 @@ async fn main() {
         let lookup_ms = if two_apis { [5, 20][api] } else { 10 };
         let estimate = (flag.as_deref() == Some("--apiLearned")).then(|| estimates[api].clone());
         let reserve_ms = estimate.as_ref().map(|e| e.reserve_ms()).or(reserve_ms);
-        let telemetry = if two_apis {
+        let sample = adaptive_queue.then(|| live[tenant].sample(Instant::now()));
+        let telemetry = if let Some((limit, age)) = sample {
+            format!(" 0 {limit} {age}")
+        } else if two_apis {
             format!(" {}", reserve_ms.unwrap_or(0))
         } else {
             String::new()
@@ -311,6 +357,14 @@ async fn main() {
             println!("{id} budget 0{telemetry}");
             continue;
         }
+        // Both routes span the full pool. With a queued tenant, a new
+        // arrival cannot bypass its waiters. No task switches before try_start.
+        if sample.is_some_and(|(limit, _)| limit < queue && pool.snapshot().queued[tenant] >= limit)
+        {
+            println!("{id} rejected{immediate}{telemetry}");
+            continue;
+        }
+        let lookup = adaptive_queue.then(|| live[tenant].track());
         let reservation = if split {
             let Ok(slot) = results[tenant].clone().try_acquire_owned() else {
                 println!("{id} rejected{immediate}{telemetry}");
@@ -324,6 +378,9 @@ async fn main() {
         let started = (queue > 0).then(|| Arc::new(OnceLock::new()));
         let marker = started.clone();
         let op = move || async move {
+            if let Some(lookup) = &lookup {
+                lookup.set(Instant::now()).unwrap();
+            }
             enter(
                 marker.as_deref(),
                 submitted,
@@ -406,6 +463,10 @@ async fn main() {
     while let Some(result) = jobs.join_next().await {
         result.unwrap();
     }
+    for mut lookups in live {
+        assert_eq!(lookups.sample(Instant::now()), (8, 0));
+        assert!(lookups.0.is_empty());
+    }
     assert_eq!(cpu.available_permits(), 1);
     assert!(
         results
@@ -422,6 +483,28 @@ async fn main() {
 mod tests {
     use super::*;
     use tokio::time::advance;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_live_lookups_constrain_their_own_tenant() {
+        let [mut a, mut b]: [LiveLookups; 2] = Default::default();
+        let queued = a.track();
+        advance(Duration::from_millis(80)).await;
+        assert_eq!(a.sample(Instant::now()), (8, 0));
+        queued.set(Instant::now()).unwrap();
+        advance(Duration::from_micros(49_999)).await;
+        assert_eq!(a.sample(Instant::now()), (8, 49_999));
+        advance(Duration::from_micros(1)).await;
+        assert_eq!(a.sample(Instant::now()), (4, 50_000));
+        assert_eq!(b.sample(Instant::now()), (8, 0));
+        let fresh = a.track();
+        fresh.set(Instant::now()).unwrap();
+        drop(queued);
+        assert_eq!(a.sample(Instant::now()), (8, 0));
+        drop(fresh);
+        drop(a.track());
+        assert_eq!(a.sample(Instant::now()), (8, 0));
+        assert!(a.0.is_empty());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn estimates_exclude_consumer_time_and_unfinished_lookups() {

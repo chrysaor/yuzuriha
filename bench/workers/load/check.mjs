@@ -15,7 +15,8 @@ for (const policy of new Set([...apiPolicies, ...splitPolicies, ...stallLimits.k
     { input: 'policy\n' + probe + '0 0 normal 0\n', encoding: 'utf8' });
   assert.equal(worker.status, 0, worker.stderr);
   assert.deepEqual(worker.stdout.trim().split(/\r?\n/),
-    ['ready', policy, ...(limits ? [limits] : []), '0 deadline 0 ' + (noReserve(policy) ? 0 : 25)]);
+    ['ready', policy, ...(limits ? [limits] : []), '0 deadline 0 ' +
+      (policy === 'liveQueue' ? '0 8 0' : noReserve(policy) ? 0 : 25)]);
 }
 
 const job = { id: 1, tenant: 1, kind: 'normal', scheduled: 10 };

@@ -9,6 +9,14 @@ export function validateTrial(row, jobs) {
   assert.deepEqual(row.total, summarize(jobs, row.replies));
   for (const [i, reply] of row.replies.entries()) {
     if (reply.result === 'budget') assert.ok(['apiFixed', 'apiLearned', 'reserve15', 'reserve45'].includes(row.policy));
+    if (row.policy === 'liveQueue') {
+      assert.ok(Number.isSafeInteger(reply.oldest_us) && reply.oldest_us >= 0);
+      assert.equal(reply.queue_limit, reply.oldest_us >= 50_000 ? 4 : 8);
+      if (reply.id < 2) assert.equal(reply.oldest_us, 0);
+    } else {
+      assert.equal(reply.queue_limit, undefined);
+      assert.equal(reply.oldest_us, undefined);
+    }
     const ms = reply.reserve_ms;
     if (row.policy === 'apiLearned') {
       assert.ok(Number.isSafeInteger(ms) && ms >= 6 && ms <= 45);

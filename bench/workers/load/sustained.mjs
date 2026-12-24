@@ -9,10 +9,10 @@ import { stallLimits, profile, modes, phases, trace, summarize } from './trace.m
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+assert.ok(['--linux-live', '--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
 const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
 const reserve = flag === '--linux-reserve' || flag === '--linux-learned';
-const equal = flag === '--linux-equal';
+const equal = flag === '--linux-live' || flag === '--linux-equal';
 const stalls = equal || flag === '--linux-stalls';
 const split = stalls || flag === '--linux-split';
 const byTenant = split || reserve || flag === '--linux-peer' || flag === '--linux-symmetric';
@@ -54,6 +54,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(row.generator, undefined);
     }
     validateTrial(row, jobs);
+    if (row.policy === 'liveQueue') {
+      record.constrained = [0, 1].map(tenant => Object.fromEntries(phases.map(phase =>
+        [phase, replies.filter(r => r.queue_limit === 4 && jobs[r.id].tenant === tenant &&
+          jobs[r.id].phase === phase).length])));
+    }
     if (stalls) {
       assert.equal(row.limits, stallLimits.get(row.policy));
       record.tenantPhases = [0, 1].map(tenant => Object.fromEntries(phases.map(phase => {

@@ -30,7 +30,7 @@ function replay(change, expected, flag = '--limited-smoke', pilot = lines) {
     for (const record of result) {
       assert.match(record.sha256, /^[a-f0-9]{64}$/);
       assert.equal(record.replies, undefined);
-      if (flag === '--linux-stalls' || flag === '--linux-equal') {
+      if (['--linux-stalls', '--linux-equal', '--linux-live'].includes(flag)) {
         for (const [i, phases] of record.tenantPhases.entries()) {
           for (const key of ['delivered', 'deadline', 'cancelled', 'rejected']) {
             assert.equal(Object.values(phases).reduce((sum, phase) => sum + phase[key], 0),

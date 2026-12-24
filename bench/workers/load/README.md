@@ -1506,3 +1506,29 @@ The median paired delivery ratios against four were 1.00255 for six
 (1.00081–1.00437). Neither met all predeclared criteria. Keep four as
 the experimental baseline. These synthetic calls cannot establish a
 production default or predict whether a real request will succeed.
+
+## Tenant queues driven by live lookup age
+
+For #73 run `make load-linux-live > target/live.jsonl` and then
+`node bench/workers/load/sustained.mjs --linux-live < target/live.jsonl`.
+Keep #72's 16 network slots, two simulated APIs, 32 fixed-size result
+reservations per tenant, 100 ms deadline and 1,000 scheduled calls/s.
+Randomize 20 triples of fixed four (split16), fixed eight (equal8)
+and liveQueue. Apply the #72 criteria against fixed four. Compare
+eligible refusals and recovery p99 against both controls.
+
+The experimental host samples only the arriving tenant's oldest live
+lookup before admission. At 50 ms or older, allow at most four new
+and existing waiters combined, letting any excess drain without eviction.
+Otherwise allow eight. Sample again on every arrival. Queued work has
+no start time and delivery holds no lookup marker. Cancellation drops
+the marker. The controller cannot see the request scenario or outcome.
+The raw replies include the observed age in microseconds (zero when
+idle) and selected limit. Replay checks the threshold and counts
+arrivals under the lower limit by phase and tenant.
+
+This check relies on one admission loop on a current-thread runtime
+with both routes spanning the network pool. No task switch occurs
+between inspecting the queue and submitting the job. A snapshot alone
+cannot enforce an atomic bound across multiple producers. The fixed
+eight-place pool queue remains the hard limit. No runtime API changes.
