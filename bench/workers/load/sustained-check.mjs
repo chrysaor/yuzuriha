@@ -27,7 +27,16 @@ function replay(change, expected, flag = '--limited-smoke', pilot = lines) {
     assert.match(run.stderr, /median_delivered_s/);
     const result = run.stdout.trim().split('\n').map(line => JSON.parse(line));
     assert.equal(result.length, rows.length);
-    for (const record of result) {
+    for (const [index, record] of result.entries()) {
+      if (flag === '--linux-timed') {
+        const held = rows[index].replies.filter(r =>
+          ['holdEnd', 'probeEnd', 'resumed'].includes(r.circuit));
+        const waits = held.filter(r => r.circuit !== 'resumed');
+        assert.equal(record.failedWaitUs, waits.reduce((n, r) => n + r.wait_us, 0));
+        assert.equal(Object.values(record.holdBudgets).reduce((a, b) => a + b, 0), held.length);
+        if (record.policy === 'apiBreaker') assert.equal(held.length, 0);
+        else assert.ok(record.failedWaitUs > 0 && record.holds.resumed.delivered > 0);
+      }
       assert.match(record.sha256, /^[a-f0-9]{64}$/);
       assert.equal(record.replies, undefined);
       if (['--linux-stalls', '--linux-equal', '--linux-live', '--linux-fresh'].includes(flag)) {
@@ -241,3 +250,17 @@ replay(rows => {
 replay(rows => {
   rows.find(row => row.policy === 'probe4').activePolicy = 'hold4';
 }, 1, '--linux-probe', probe);
+
+const timed = readLines('linux-timed.jsonl.gz');
+replay(() => {}, 0, '--linux-timed', timed);
+for (const [policy, budget] of [['timed4', 5], ['timed4', 46], ['timed4', undefined],
+  ['probe4', 25], ['probe4', undefined]]) {
+  replay(rows => {
+    const trial = rows.find(row => row.policy === policy);
+    trial.replies.find(r => r.circuit === 'holdEnd').hold_ms = budget;
+  }, 1, '--linux-timed', timed);
+}
+replay(rows => {
+  const trial = rows.find(row => row.policy === 'timed4');
+  trial.replies.find(r => r.circuit === 'pass').hold_ms = 25;
+}, 1, '--linux-timed', timed);

@@ -1911,3 +1911,49 @@ Apply the #76 criteria against immediate refusal. To improve both measures
 over fixed waiting, require fewer eligible refusals and less cumulative
 unsuccessful waiting. This trace uses fixed simulated lookup durations
 per API. Unit tests exercise changes in latency.
+
+### Latency-based waiting results, 2026-12-24 KST
+
+[ARM64 run 51545912538](https://github.com/chrysaor/yuzuriha/actions/runs/51545912538)
+at `9efa504` used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-N2
+vCPUs and 16,324,084 KiB RAM. Service and generator used separate cores
+(0 and 1) and 256 MiB each with the pinned images. Release fixture SHA-256
+`218078c717ed7e707a0dac3a15d9ce8133c19511185989f60c81ba11d4ac5485`.
+Maximum clock offset change was 1 ms. Local replay matched the runner
+summary byte for byte across all 60 trials.
+
+```sh
+gzip -dc bench/workers/load/linux-timed.jsonl.gz | node bench/workers/load/sustained.mjs --linux-timed
+```
+
+Each policy received 100,000 arrivals at 1,000/s with 16 network slots.
+Eligible counts exclude 9,920 injected faults. Healthy outage refusals
+and affected recovery deliveries each cover 10,080 arrivals. Timely rates
+and recovery p99 for successful requests are trial medians.
+
+| Policy | Timely/s | Delivered T0 / T1 | Rejected | Deadline | Cancelled | Recovery p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 884.85 | 52,638 / 36,627 | 10,079 | 522 | 134 | 24.52 |
+| Fixed | 886.53 | 52,711 / 36,717 | 9,911 | 532 | 129 | 31.09 |
+| Dynamic | 886.47 | 52,709 / 36,716 | 9,922 | 527 | 126 | 30.70 |
+
+| Policy | Eligible rejected | Healthy outage refusals | Affected recovery deliveries | Hold expired | Probe failed or dropped (waiters) | Resumed and delivered | Unsuccessful waiting (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 815 | 237 | 9,502 | 0 | 0 | 0 | 0 |
+| Fixed | 652 | 223 | 9,651 | 1,120 | 1,135 | 160 | 99.63 |
+| Dynamic | 655 | 245 | 9,670 | 3,210 | 846 | 160 | 93.17 |
+
+The dynamic policy assigned 26 ms to 1,693 holds and 27 ms to 2,523.
+Shorter holds freed places for more callers. Full-queue refusals fell
+from 5,080 to 3,303 while expirations increased. All expired and detached
+callers were rejected. Median time to expiry fell from 50.95 to 27.59 ms.
+Cumulative unsuccessful waiting fell 6.5%, but three more eligible calls
+were refused. The joint improvement criterion failed.
+
+Paired median delivery ratios against immediate refusal were 1.00192
+for fixed (95% bootstrap interval 1.00166–1.00219) and 1.00181 for dynamic
+(1.00156–1.00203). Dynamic versus fixed was 0.99997 (0.99956–1.00028).
+Both exceeded the immediate policy's deadline count. Dynamic waiting also
+exceeded its healthy outage refusals. These small differences do not
+establish a causal regression. Neither cleared all gates in this run.
+Keep the policies in the benchmark host.
