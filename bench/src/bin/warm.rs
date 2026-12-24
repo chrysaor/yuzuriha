@@ -207,8 +207,9 @@ async fn main() {
     let adaptive_queue = fresh || flag.as_deref() == Some("--liveQueue");
     let mut recovery: [Recovery; 2] = Default::default();
     let mut live: [LiveLookups; 2] = Default::default();
+    let probe_only = flag.as_deref() == Some("--probe4");
     let hold_limit = match flag.as_deref() {
-        Some("--hold4") => 4,
+        Some("--hold4" | "--probe4") => 4,
         Some("--hold8") => 8,
         _ => 0,
     };
@@ -218,7 +219,8 @@ async fn main() {
             Some("--apiShared" | "--apiCap" | "--apiBreaker")
         );
     let protected = hold_limit > 0 || flag.as_deref() == Some("--apiBreaker");
-    let breakers: [breaker::Breaker; 2] = Default::default();
+    let breakers: [breaker::Breaker; 2] =
+        std::array::from_fn(|_| breaker::Breaker::new(probe_only));
     let split = outage
         || adaptive_queue
         || matches!(
@@ -354,6 +356,7 @@ async fn main() {
                         (8, None) if adaptive_queue && cap == 16 && first_queue == 8 => "liveQueue",
                         (8, None) if split && cap == 16 && first_queue == 8 => "equal8",
                         (16, None) if split && cap == 16 && first_queue == 4 => "peerWait16",
+                        (4, None) if probe_only && api_cap == 12 => "probe4",
                         (4, None) if hold_limit == 4 && api_cap == 12 => "hold4",
                         (4, None) if hold_limit == 8 && api_cap == 12 => "hold8",
                         (4, None) if protected && api_cap == 12 => "apiBreaker",
@@ -430,11 +433,12 @@ async fn main() {
         let permit = if protected && now < due {
             let permit = breakers[api].admit();
             if permit.is_none() {
-                waiting = breakers[api].hold(tenant, hold_limit);
-                if waiting.is_none() {
-                    let reason = if hold_limit == 0 { "blocked" } else { "full" };
-                    println!("{id} rejected 0 0 {reason}");
-                    continue;
+                match breakers[api].hold(tenant, hold_limit) {
+                    Ok(ticket) => waiting = Some(ticket),
+                    Err(reason) => {
+                        println!("{id} rejected 0 0 {reason}");
+                        continue;
+                    }
                 }
             }
             permit
@@ -592,17 +596,20 @@ async fn main() {
                 let pool = pool.clone();
                 jobs.spawn(async move {
                     let until = at.min(submitted + Duration::from_millis(50));
-                    let Some(grant) = ticket.ready(until).await else {
-                        let result = if Instant::now() >= at {
-                            "deadline"
-                        } else {
-                            "rejected"
-                        };
-                        println!(
-                            "{id} {result} {} 0 holdEnd",
-                            submitted.elapsed().as_micros()
-                        );
-                        return;
+                    let grant = match ticket.ready(until).await {
+                        Ok(grant) => grant,
+                        Err(reason) => {
+                            let result = if Instant::now() >= at {
+                                "deadline"
+                            } else {
+                                "rejected"
+                            };
+                            println!(
+                                "{id} {result} {} 0 {reason}",
+                                submitted.elapsed().as_micros()
+                            );
+                            return;
+                        }
                     };
                     let job = submit(&pool, Some(grant), " 0 resumed".to_owned());
                     drop(ticket);

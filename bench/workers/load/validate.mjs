@@ -13,13 +13,15 @@ export function validateTrial(row, jobs) {
   for (const [i, reply] of row.replies.entries()) {
     if (outagePolicies.includes(row.policy)) {
       const state = reply.circuit;
-      assert.ok(['pass', 'expired', 'blocked', 'probe', 'full', 'holdEnd', 'resumed'].includes(state));
-      if (state === 'blocked') assert.equal(row.policy, 'apiBreaker');
-      if (state === 'probe') assert.ok(holdPolicies.includes(row.policy));
+      const probeOnly = row.policy === 'probe4';
+      assert.ok(['pass', 'expired', 'blocked', 'probe', 'probeEnd', 'full', 'holdEnd', 'resumed'].includes(state));
+      if (state === 'blocked') assert.ok(probeOnly || row.policy === 'apiBreaker');
+      if (state === 'probe') assert.ok(probeOnly || holdPolicies.includes(row.policy));
       if (['full', 'holdEnd', 'resumed'].includes(state)) {
-        assert.ok(row.policy === 'hold4' || row.policy === 'hold8');
+        assert.ok(probeOnly || row.policy === 'hold4' || row.policy === 'hold8');
       }
-      if (state === 'holdEnd') assert.ok(['rejected', 'deadline'].includes(reply.result));
+      if (state === 'probeEnd') assert.ok(probeOnly);
+      if (state === 'holdEnd' || state === 'probeEnd') assert.ok(['rejected', 'deadline'].includes(reply.result));
       if (['blocked', 'full', 'expired'].includes(state)) {
         assert.equal(reply.wait_us, 0);
         assert.equal(reply.result, state === 'expired' ? 'deadline' : 'rejected');

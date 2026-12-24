@@ -1828,3 +1828,18 @@ for four (95% bootstrap interval 1.00144–1.00217) and 1.00190 for eight
 Both improved eligible deliveries but missed the healthy API rejection
 criterion. Eight also added two deadlines. The small count differences
 do not establish a causal regression. Keep the experiment host-only.
+
+### Waiting only during a half-open probe
+
+For #77 run `make load-linux-probe > target/probe.jsonl` followed by
+`node bench/workers/load/sustained.mjs --linux-probe < target/probe.jsonl`.
+Repeat the #76 workload and acceptance criteria in 20 randomized triples
+of immediate refusal, continuous four-place waiting and `probe4`.
+The last policy admits up to four waiters per tenant and API only while
+a real probe is outstanding. Cooldown and arrivals during FIFO drain
+return `blocked`. A full queue returns `full`. A failed or dropped probe
+detaches its waiters immediately and wakes them outside the lock
+(`probeEnd`). A successful probe releases the FIFO for admission. The
+50 ms hold limit and original 100 ms deadline still apply. No retries.
+Compare both candidates against immediate refusal and report the
+paired comparison between waiting policies separately.

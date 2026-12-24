@@ -31,7 +31,10 @@ impl Default for Circuit {
 }
 
 #[derive(Clone, Default)]
-pub struct Breaker(Arc<Mutex<Circuit>>);
+pub struct Breaker {
+    circuit: Arc<Mutex<Circuit>>,
+    probe_only: bool,
+}
 
 pub struct Permit {
     breaker: Breaker,
@@ -46,12 +49,20 @@ pub struct Waiting {
 
 impl Waiting {
     // The caller holds the FIFO turn until synchronous pool admission.
-    pub async fn ready(&self, until: Instant) -> Option<Permit> {
+    pub async fn ready(&self, until: Instant) -> Result<Permit, &'static str> {
         loop {
             {
-                let state = self.breaker.0.lock().unwrap();
+                let state = self.breaker.circuit.lock().unwrap();
                 if Instant::now() >= until {
-                    return None;
+                    return Err("holdEnd");
+                }
+                if self.breaker.probe_only
+                    && !state
+                        .waiting
+                        .iter()
+                        .any(|(_, n)| Arc::ptr_eq(n, &self.turn))
+                {
+                    return Err("probeEnd");
                 }
                 if matches!(state.phase, Phase::Closed(_))
                     && state
@@ -59,7 +70,7 @@ impl Waiting {
                         .front()
                         .is_some_and(|(_, n)| Arc::ptr_eq(n, &self.turn))
                 {
-                    return Some(Permit {
+                    return Ok(Permit {
                         breaker: self.breaker.clone(),
                         generation: state.generation,
                         probe: false,
@@ -68,14 +79,14 @@ impl Waiting {
             }
             tokio::time::timeout_at(until, self.turn.notified())
                 .await
-                .ok()?;
+                .map_err(|_| "holdEnd")?;
         }
     }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        let mut state = self.breaker.0.lock().unwrap();
+        let mut state = self.breaker.circuit.lock().unwrap();
         state.waiting.retain(|(_, n)| !Arc::ptr_eq(n, &self.turn));
         let wake = state.next_turn();
         drop(state);
@@ -95,25 +106,35 @@ impl Circuit {
 }
 
 impl Breaker {
-    pub fn hold(&self, tenant: usize, limit: usize) -> Option<Waiting> {
-        let mut state = self.0.lock().unwrap();
+    pub fn new(probe_only: bool) -> Self {
+        Self {
+            probe_only,
+            ..Default::default()
+        }
+    }
+
+    pub fn hold(&self, tenant: usize, limit: usize) -> Result<Waiting, &'static str> {
+        let mut state = self.circuit.lock().unwrap();
+        if limit == 0 || (self.probe_only && !matches!(state.phase, Phase::Probing)) {
+            return Err("blocked");
+        }
         if state.waiting.iter().filter(|(t, _)| *t == tenant).count() >= limit {
-            return None;
+            return Err("full");
         }
         let turn = Arc::new(Notify::new());
         state.waiting.push_back((tenant, turn.clone()));
-        Some(Waiting {
+        Ok(Waiting {
             breaker: self.clone(),
             turn,
         })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.lock().unwrap().waiting.is_empty()
+        self.circuit.lock().unwrap().waiting.is_empty()
     }
 
     pub fn admit(&self) -> Option<Permit> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.circuit.lock().unwrap();
         let probe = match state.phase {
             Phase::Closed(_) if state.waiting.is_empty() => false,
             Phase::Open(until) if Instant::now() >= until => {
@@ -131,9 +152,22 @@ impl Breaker {
 }
 
 impl Permit {
+    // Detach the entire cohort before another probe can be admitted.
+    fn reopen(&self, mut state: std::sync::MutexGuard<'_, Circuit>, until: Instant) {
+        state.generation += 1;
+        state.phase = Phase::Open(until);
+        if self.breaker.probe_only {
+            let failed = std::mem::take(&mut state.waiting);
+            drop(state);
+            for (_, turn) in failed {
+                turn.notify_one();
+            }
+        }
+    }
+
     // Only completed upstream calls and dispatched timeouts count.
     pub fn complete(self, success: bool) {
-        let mut state = self.breaker.0.lock().unwrap();
+        let mut state = self.breaker.circuit.lock().unwrap();
         if state.generation != self.generation {
             return;
         }
@@ -150,8 +184,7 @@ impl Permit {
                 }
             }
             _ => {
-                state.generation += 1;
-                state.phase = Phase::Open(Instant::now() + COOLDOWN);
+                self.reopen(state, Instant::now() + COOLDOWN);
             }
         }
     }
@@ -160,11 +193,11 @@ impl Permit {
 impl Drop for Permit {
     fn drop(&mut self) {
         if self.probe {
-            let mut state = self.breaker.0.lock().unwrap();
+            let state = self.breaker.circuit.lock().unwrap();
             if state.generation == self.generation {
                 // Admission failed, work was dropped or the caller cancelled.
                 // Release the probe reservation without counting a timeout.
-                state.phase = Phase::Open(Instant::now());
+                self.reopen(state, Instant::now());
             }
         }
     }
@@ -180,7 +213,7 @@ mod tests {
         let b = Breaker::default();
         trip(&b);
         let head = b.hold(0, 1).unwrap();
-        assert!(b.hold(0, 1).is_none());
+        assert!(b.hold(0, 1).is_err());
         let second = b.hold(1, 1).unwrap();
         let other = Breaker::default();
         assert!(other.admit().is_some());
@@ -214,13 +247,50 @@ mod tests {
         drop(async move { ticket.ready(until).await });
         let ticket = b.hold(0, 1).unwrap();
         let next = b.hold(1, 1).unwrap();
-        assert!(ticket.ready(until).await.is_none());
+        assert!(ticket.ready(until).await.is_err());
         drop(ticket);
         let probe = b.admit().unwrap();
         assert!(probe.probe);
         probe.complete(true);
-        assert!(next.ready(until).await.is_none());
+        assert!(next.ready(until).await.is_err());
         drop(next);
+        assert!(b.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn probe_only_detaches_failed_and_dropped_cohorts() {
+        let b = Breaker::new(true);
+        trip(&b);
+        assert_eq!(b.hold(0, 1).err(), Some("blocked"));
+        advance(COOLDOWN).await;
+        let first = b.admit().unwrap();
+        let old = b.hold(0, 1).unwrap();
+        let peer = b.hold(1, 1).unwrap();
+        assert_eq!(b.hold(0, 1).err(), Some("full"));
+        let until = Instant::now() + Duration::from_millis(50);
+        let mut pending = Box::pin(peer.ready(until));
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("early admission"),
+            _ = std::future::ready(()) => {}
+        }
+        first.complete(false);
+        assert!(b.is_empty());
+        assert_eq!(pending.await.err(), Some("probeEnd"));
+        advance(COOLDOWN).await;
+        let second = b.admit().unwrap();
+        let abandoned = b.hold(0, 1).unwrap();
+        drop(second);
+        let third = b.admit().unwrap();
+        let head = b.hold(0, 1).unwrap();
+        let tail = b.hold(1, 1).unwrap();
+        third.complete(true);
+        assert_eq!(old.ready(until).await.err(), Some("probeEnd"));
+        assert_eq!(abandoned.ready(until).await.err(), Some("probeEnd"));
+        assert_eq!(b.hold(0, 1).err(), Some("blocked"));
+        drop(head);
+        assert!(!tail.ready(until).await.unwrap().probe);
+        drop(tail);
         assert!(b.is_empty());
     }
 

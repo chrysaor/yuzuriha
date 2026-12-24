@@ -9,11 +9,11 @@ import { route, stallLimits, profile, modes, phases, trace, summarize } from './
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--linux-hold', '--linux-breaker', '--linux-fresh', '--linux-live', '--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+assert.ok(['--linux-hold', '--linux-probe', '--linux-breaker', '--linux-fresh', '--linux-live', '--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
 const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
 const reserve = flag === '--linux-reserve' || flag === '--linux-learned';
 const equal = flag === '--linux-fresh' || flag === '--linux-live' || flag === '--linux-equal';
-const hold = flag === '--linux-hold';
+const hold = flag === '--linux-hold' || flag === '--linux-probe';
 const outage = hold || flag === '--linux-breaker';
 const stalls = outage || equal || flag === '--linux-stalls';
 const split = stalls || flag === '--linux-split';
@@ -82,7 +82,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (outage) {
       if (hold) {
-        record.holds = Object.fromEntries(['full', 'holdEnd', 'resumed'].map(state => {
+        record.holds = Object.fromEntries(['full', 'holdEnd', 'resumed',
+          ...(flag === '--linux-probe' ? ['probeEnd'] : [])].map(state => {
           const subset = replies.filter(r => r.circuit === state);
           const ids = new Set(subset.map(r => r.id));
           return [state, summarize(jobs.filter(job => ids.has(job.id)), subset)];
