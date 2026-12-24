@@ -39,6 +39,7 @@ pub enum Failure<E> {
     Upstream(E),
 }
 
+pub mod circuit;
 mod error;
 pub use error::InvalidLimit;
 

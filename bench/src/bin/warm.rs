@@ -1,6 +1,5 @@
 //! Reviewed open-loop fixture. Only the local driver writes to stdin.
-#[path = "warm/breaker.rs"]
-mod breaker;
+use yuzuriha::circuit::{Admission, Breaker, Permit, Policy, Rejected};
 #[path = "../../../examples/split/stages.rs"]
 mod stages;
 
@@ -220,8 +219,20 @@ async fn main() {
             Some("--apiShared" | "--apiCap" | "--apiBreaker")
         );
     let protected = hold_limit > 0 || flag.as_deref() == Some("--apiBreaker");
-    let breakers: [breaker::Breaker; 2] =
-        std::array::from_fn(|_| breaker::Breaker::new(probe_only));
+    let policy = match hold_limit {
+        0 => Policy::Reject,
+        per_tenant if probe_only => Policy::DuringProbe {
+            total: 2 * per_tenant,
+            per_tenant,
+        },
+        per_tenant => Policy::WhileOpen {
+            total: 2 * per_tenant,
+            per_tenant,
+        },
+    };
+    let breakers: [Breaker; 2] = std::array::from_fn(|_| {
+        Breaker::new(3.try_into().unwrap(), Duration::from_millis(25), policy)
+    });
     let split = outage
         || adaptive_queue
         || matches!(
@@ -418,6 +429,12 @@ async fn main() {
         // Deterministic routing independent of outcome, tenant and scenario.
         let api = if two_apis { (id / 8) % 2 } else { 0 };
         let lookup_ms = if two_apis { [5, 20][api] } else { 10 };
+        let (kind, lookup_ms) = match kind.as_str() {
+            "delay5" | "delay40" | "delay500" if protected && api == 1 => {
+                ("normal".to_owned(), kind[5..].parse().unwrap())
+            }
+            _ => (kind, lookup_ms),
+        };
         let learned = flag.as_deref() == Some("--apiLearned");
         let estimate = (learned || timed).then(|| estimates[api].clone());
         // A hold budget never changes the pool dispatch cutoff.
@@ -433,31 +450,43 @@ async fn main() {
             }
             sample
         });
-        let mut waiting = None;
-        let permit = if protected && now < due {
-            let permit = breakers[api].admit();
-            if permit.is_none() {
-                match breakers[api].hold(tenant, hold_limit) {
-                    Ok(ticket) => waiting = Some(ticket),
-                    Err(reason) => {
-                        println!("{id} rejected 0 0 {reason}");
-                        continue;
-                    }
-                }
-            }
-            permit
-        } else {
-            None
-        };
-        let hold_ms = if timed && waiting.is_some() {
+        let submitted = Instant::now();
+        let at = submitted + Duration::from_millis(due.saturating_sub(now).min(100));
+        let hold_ms = if timed {
             estimates[api].reserve_ms()
         } else {
             50
         };
+        let mut waiting = None;
+        let permit = if protected && now < due {
+            let until = at.min(submitted + Duration::from_millis(hold_ms));
+            match breakers[api].try_acquire(tenant, until) {
+                Ok(Admission::Ready(permit)) => Some(permit),
+                Ok(Admission::Waiting(ticket)) => {
+                    waiting = Some(ticket);
+                    None
+                }
+                Err(Rejected::Expired) => {
+                    println!("{id} deadline 0 0 expired");
+                    continue;
+                }
+                Err(reason) => {
+                    let state = if reason == Rejected::Full {
+                        "full"
+                    } else {
+                        "blocked"
+                    };
+                    println!("{id} rejected 0 0 {state}");
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         let telemetry = if outage {
             let state = if now >= due {
                 "expired"
-            } else if permit.as_ref().is_some_and(|p| p.probe) {
+            } else if permit.as_ref().is_some_and(|p| p.is_probe()) {
                 "probe"
             } else {
                 "pass"
@@ -478,8 +507,6 @@ async fn main() {
             println!("{id} deadline{immediate}{telemetry}");
             continue;
         }
-        let submitted = Instant::now();
-        let at = submitted + Duration::from_millis((due - now).min(100));
         let cutoff = reserve_ms.map(|ms| at - Duration::from_millis(ms));
         if cutoff.is_some_and(|end| submitted >= end) {
             println!("{id} budget 0{telemetry}");
@@ -530,9 +557,7 @@ async fn main() {
         };
         if mode == "adaptive" {
             let held = waiting.is_some();
-            let submit = move |pool: &AdaptivePool,
-                               permit: Option<breaker::Permit>,
-                               telemetry: String| {
+            let submit = move |pool: &AdaptivePool, permit: Option<Permit>, telemetry: String| {
                 match pool.try_start(tenant, api, at, op) {
                     Ok(job) => Some(async move {
                         let result = if let Some((slot, cpu)) = reservation {
@@ -540,11 +565,11 @@ async fn main() {
                                 let outcome = job.await;
                                 if let Some(permit) = permit {
                                     match &outcome {
-                                        Ok(_) => permit.complete(true),
+                                        Ok(_) => permit.success(),
                                         Err(Failure::Deadline)
                                             if started.as_ref().unwrap().get().is_some() =>
                                         {
-                                            permit.complete(false)
+                                            permit.failure()
                                         }
                                         _ => {}
                                     }
@@ -604,15 +629,22 @@ async fn main() {
             if let Some(ticket) = waiting {
                 let pool = pool.clone();
                 jobs.spawn(async move {
-                    let until = at.min(submitted + Duration::from_millis(hold_ms));
                     let budget = if probe_only {
                         format!(" {hold_ms}")
                     } else {
                         String::new()
                     };
-                    let grant = match ticket.ready(until).await {
-                        Ok(grant) => grant,
+                    let job = match ticket
+                        .dispatch(|grant| submit(&pool, Some(grant), format!(" 0 resumed{budget}")))
+                        .await
+                    {
+                        Ok(job) => job,
                         Err(reason) => {
+                            let reason = if reason == Rejected::Expired {
+                                "holdEnd"
+                            } else {
+                                "probeEnd"
+                            };
                             let result = if Instant::now() >= at {
                                 "deadline"
                             } else {
@@ -625,8 +657,6 @@ async fn main() {
                             return;
                         }
                     };
-                    let job = submit(&pool, Some(grant), format!(" 0 resumed{budget}"));
-                    drop(ticket);
                     if let Some(job) = job {
                         job.await;
                     }
@@ -661,7 +691,7 @@ async fn main() {
     while let Some(result) = jobs.join_next().await {
         result.unwrap();
     }
-    assert!(breakers.iter().all(breaker::Breaker::is_empty));
+    assert!(breakers.iter().all(|b| b.waiting() == 0));
     for mut lookups in live {
         assert_eq!(lookups.sample(Instant::now()), (8, 0));
         assert!(lookups.0.is_empty());
@@ -779,25 +809,35 @@ mod tests {
     async fn hold_estimate_tracks_latency_without_extending_a_ticket() {
         let estimate = Estimate::default();
         estimate.observe(Duration::from_micros(1));
-        let breaker = breaker::Breaker::new(true);
-        for _ in 0..3 {
-            breaker.admit().unwrap().complete(false);
-        }
-        tokio::time::advance(Duration::from_millis(25)).await;
-        let probe = breaker.admit().unwrap();
-        let ticket = breaker.hold(0, 4).unwrap();
+        let breaker = Breaker::new(
+            1.try_into().unwrap(),
+            Duration::ZERO,
+            Policy::DuringProbe {
+                total: 4,
+                per_tenant: 4,
+            },
+        );
         let frozen = estimate.reserve_ms();
         let until = Instant::now() + Duration::from_millis(frozen);
+        let Admission::Ready(first) = breaker.try_acquire(0, until).unwrap() else {
+            panic!()
+        };
+        first.failure();
+        let Admission::Ready(probe) = breaker.try_acquire(0, until).unwrap() else {
+            panic!()
+        };
+        let Admission::Waiting(ticket) = breaker.try_acquire(0, until).unwrap() else {
+            panic!()
+        };
         assert_eq!(frozen, 6);
         for _ in 0..32 {
             estimate.observe(Duration::from_millis(80));
         }
         assert_eq!(estimate.reserve_ms(), 45);
-        assert_eq!(ticket.ready(until).await.err(), Some("holdEnd"));
+        assert_eq!(ticket.dispatch(drop).await.err(), Some(Rejected::Expired));
         assert_eq!(Instant::now(), until);
-        drop(ticket);
-        probe.complete(true);
-        assert!(breaker.is_empty());
+        probe.success();
+        assert_eq!(breaker.waiting(), 0);
         for _ in 0..96 {
             estimate.observe(Duration::from_millis(5));
         }

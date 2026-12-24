@@ -16,7 +16,8 @@ const comparison = selected !== undefined;
 const protection = !limited && (comparison || process.argv[2] === '--protection');
 assert.ok(smoke || limited || protection || process.argv[2] === '--paired' || process.argv[2] === '--sample');
 const count = phaseCount ?? (smoke ? 24 : 500);
-const jobs = trace(count, interval, ['--linux-breaker', '--linux-hold', '--linux-probe', '--linux-timed'].includes(process.argv[2]));
+const swing = process.argv[2] === '--linux-swing';
+const jobs = trace(count, interval, swing || ['--linux-breaker', '--linux-hold', '--linux-probe', '--linux-timed'].includes(process.argv[2]), swing);
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 
 function sample(pid) {
@@ -130,7 +131,7 @@ for (let round = 1; round <= rounds; round++) {
   for (const { mode, guard, policy } of order) {
     const row = { round, mode, guard, policy, count, interval, sent: [], replies: [] };
     try {
-      if (linux) await linuxTrial(row);
+      if (linux) await linuxTrial(row, swing);
       else await trial(mode, row);
       row.total = summarize(jobs, row.replies);
       row.elapsed_ms = Math.max(jobs.length * interval, row.replies.at(-1).end);

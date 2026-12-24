@@ -4,18 +4,19 @@ import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { clock } from './limited.mjs';
-import { budget, trace } from './trace.mjs';
+import { budget, route, trace } from './trace.mjs';
 
 const count = Number(process.argv[2]);
 const interval = Number(process.argv[3]);
 assert.ok(interval === 1 ? count === 1000 : interval === 2 && (count === 500 || count === 30_000));
-assert.ok(['outage', 'fresh', 'live', 'api', 'queued', 'direct'].includes(process.argv[4]));
+assert.ok(['swing', 'outage', 'fresh', 'live', 'api', 'queued', 'direct'].includes(process.argv[4]));
 const fresh = process.argv[4] === 'fresh';
 const live = fresh || process.argv[4] === 'live';
-const outage = process.argv[4] === 'outage';
+const swing = process.argv[4] === 'swing';
+const outage = swing || process.argv[4] === 'outage';
 const api = outage || live || process.argv[4] === 'api';
 const queued = api || process.argv[4] === 'queued';
-const jobs = trace(count, interval, outage);
+const jobs = trace(count, interval, outage, swing);
 const stream = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const pipe = { stdin: process.stdout };
 const row = { sent: [], replies: [] };
@@ -33,7 +34,7 @@ try {
     queued: /^999998 999999 \d+$/,
     direct: /^999998 999999$/,
   };
-  assert.match((await stream.next()).value, warmup[process.argv[4]]);
+  assert.match((await stream.next()).value, warmup[swing ? 'outage' : process.argv[4]]);
   const start = performance.now();
   const base = Math.round(start + offset);
   const receiving = (async () => {
@@ -54,7 +55,8 @@ try {
         assert.match(age, /^\d+$/);
       }
       if (fresh) assert.match(source, /^\d+$/);
-      row.replies.push({ hold_ms: held && fields.length === 6 ? Number(fields[5]) : undefined,
+      row.replies.push({ lookup_ms: jobs[Number(id)].lookup_ms,
+        hold_ms: held && fields.length === 6 ? Number(fields[5]) : undefined,
         circuit: outage ? fields[4] : undefined,
         reopened_by: fresh ? Number(source) : undefined,
         queue_limit: live ? Number(limit) : undefined,
@@ -67,7 +69,9 @@ try {
     while (performance.now() < due) await sleep(Math.max(0, due - performance.now()));
     if (row.failure) break;
     row.sent.push(performance.now() - start);
-    console.log(job.id, job.tenant, job.kind, base + job.scheduled + budget);
+    const kind = swing && route(job.id) === 1 && job.phase !== 'slow'
+      ? 'delay' + job.lookup_ms : job.kind;
+    console.log(job.id, job.tenant, kind, base + job.scheduled + budget);
   }
   await receiving;
 } catch (error) {

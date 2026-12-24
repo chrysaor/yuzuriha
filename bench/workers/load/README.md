@@ -1674,7 +1674,7 @@ fault scope differs from #74.
 * apiCap limits API 1 to 12 across tenants, leaving four for API 0.
 * apiBreaker uses those same caps plus an independent breaker per API.
 
-The [host breaker](../../src/bin/warm/breaker.rs) counts three consecutive
+The [breaker](../../../src/circuit.rs) counts three consecutive
 dispatched deadline failures in completion order. A network success resets
 the count. Queue expiry, cancellation, rejection and consumer delays do
 not count. A dispatched call inherits the remaining deadline, so prior
@@ -1957,3 +1957,18 @@ Both exceeded the immediate policy's deadline count. Dynamic waiting also
 exceeded its healthy outage refusals. These small differences do not
 establish a causal regression. Neither cleared all gates in this run.
 Keep the policies in the benchmark host.
+
+### Abrupt upstream latency shifts
+
+For #79 run `make load-linux-swing > target/swing.jsonl` and
+`node bench/workers/load/sustained.mjs --linux-swing < target/swing.jsonl`.
+All three #78 policies now use the library circuit breaker. Only the host
+estimates the waiting cutoff. Keep 20 randomized triples, 16 network slots,
+a 12-slot cap for API 1, 1,000 arrivals/s and a 100 ms request deadline.
+API 0 stays at 5 ms. API 1 switches between 5, 40, 500, 5 and 20 ms in
+successive one-second phases. The skew phase favors tenant 0, and its
+consumer takes another 30 ms in the last phase. The 500 ms calls replace
+all injected stalls and cancellations. They cannot finish within budget.
+Exclude only those calls from eligible refusals and deadline misses.
+Compare healthy outage refusals, affected recovery deliveries, recovery
+p99, and cumulative unsuccessful wait time under the #78 criteria.

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add opt-in `circuit::Breaker` admission with a single recovery probe,
+  explicit outcome reporting, and bounded FIFO waiting per upstream and
+  tenant. Existing pools and runtime dependencies are unchanged.
+
 ## 0.2.1 — 2026-12-24
 
 - Add `AdaptivePool::try_start_with_wait` to distinguish direct grants from

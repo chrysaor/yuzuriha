@@ -9,17 +9,18 @@ import { route, stallLimits, profile, modes, phases, trace, summarize } from './
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--linux-hold', '--linux-probe', '--linux-timed', '--linux-breaker', '--linux-fresh', '--linux-live', '--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+assert.ok(['--linux-hold', '--linux-probe', '--linux-timed', '--linux-swing', '--linux-breaker', '--linux-fresh', '--linux-live', '--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
 const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
 const reserve = flag === '--linux-reserve' || flag === '--linux-learned';
 const equal = flag === '--linux-fresh' || flag === '--linux-live' || flag === '--linux-equal';
-const timed = flag === '--linux-timed';
+const swing = flag === '--linux-swing';
+const timed = swing || flag === '--linux-timed';
 const hold = timed || flag === '--linux-hold' || flag === '--linux-probe';
 const outage = hold || flag === '--linux-breaker';
 const stalls = outage || equal || flag === '--linux-stalls';
 const split = stalls || flag === '--linux-split';
 const byTenant = split || reserve || flag === '--linux-peer' || flag === '--linux-symmetric';
-const jobs = trace(phaseCount, interval, outage);
+const jobs = trace(phaseCount, interval, outage, swing);
 const arms = selected ?? modes;
 const arm = row => selected ? row.policy : row.mode;
 const records = [];
@@ -168,6 +169,8 @@ if (process.exitCode) {
         const sum = (api, phase, key) => group.reduce((n, row) => n + row.apiPhases[api][phase][key], 0);
         const stats = {
           failedWaitUs: timed ? group.reduce((n, row) => n + row.failedWaitUs, 0) : undefined,
+          injectedDeadlines: swing ? sum(1, 'stall', 'deadline') : undefined,
+          eligibleDeadlines: swing ? outcomes.deadline - sum(1, 'stall', 'deadline') : undefined,
           healthyRejected: sum(0, 'stall', 'rejected'),
           recoveryDelivered: sum(1, 'recovery', 'delivered'),
           eligibleRejected: outcomes.rejected - sum(1, 'stall', 'rejected'),

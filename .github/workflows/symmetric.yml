@@ -4,7 +4,7 @@ on:
     inputs:
       study:
         type: choice
-        options: [symmetric, reserve, learned, split, stalls, equal, live, fresh, breaker, hold, probe, timed]
+        options: [symmetric, reserve, learned, split, stalls, equal, live, fresh, breaker, hold, probe, timed, swing]
         default: symmetric
         required: true
 permissions:

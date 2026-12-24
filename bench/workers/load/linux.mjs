@@ -14,7 +14,7 @@ function start(mode, row, flags, cpu) {
   return worker;
 }
 
-export async function linuxTrial(row) {
+export async function linuxTrial(row, swing) {
   const flags = row.policy ? ['--' + row.policy] : [];
   const service = start(row.mode, row, flags, 0);
   const generator = row.generator = {};
@@ -24,7 +24,7 @@ export async function linuxTrial(row) {
     driver?.child.kill('SIGKILL');
   }, row.count * 5 * row.interval + 15_000);
   try {
-    const protocol = outagePolicies.includes(row.policy) ? 'outage' : row.policy === 'freshQueue' ? 'fresh' : row.policy === 'liveQueue' ? 'live' :
+    const protocol = swing ? 'swing' : outagePolicies.includes(row.policy) ? 'outage' : row.policy === 'freshQueue' ? 'fresh' : row.policy === 'liveQueue' ? 'live' :
       apiPolicies.includes(row.policy) || noReserve(row.policy) ? 'api' : usesQueue(row.policy) ? 'queued' : 'direct';
     driver = start('generator', generator, [String(row.count), String(row.interval), protocol], 1);
     assert.equal((await service.lines.next()).value, 'ready');
@@ -51,7 +51,7 @@ export async function linuxTrial(row) {
     for (;;) {
       const { value } = await driver.lines.next();
       if (value === 'drained') break;
-      assert.match(value, /^(?:clock|\d+ [01] (?:normal|slow|stall|cancel) \d+)$/);
+      assert.match(value, /^(?:clock|\d+ [01] (?:normal|slow|stall|cancel|delay5|delay40|delay500) \d+)$/);
       service.child.stdin.write(value + '\n');
     }
     row.after = service.sample();

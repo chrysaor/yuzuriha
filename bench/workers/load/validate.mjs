@@ -11,6 +11,7 @@ export function validateTrial(row, jobs) {
   const byId = fresh ? new Map(row.replies.map(r => [r.id, r])) : null;
   const used = new Set();
   for (const [i, reply] of row.replies.entries()) {
+    assert.equal(reply.lookup_ms, jobs[reply.id].lookup_ms);
     if (outagePolicies.includes(row.policy)) {
       const state = reply.circuit;
       const probeOnly = row.policy === 'probe4' || row.policy === 'timed4';

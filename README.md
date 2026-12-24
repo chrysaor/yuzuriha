@@ -249,6 +249,60 @@ offers both `Delivery::Wait` and `Delivery::Accepted` (202 with a job ID).
 Both work in memory. Enable the example's optional `sqlite` feature to
 retain accepted jobs across restarts. The library has no database dependency.
 
+## Protect an upstream with a circuit breaker
+
+**Available on main, unreleased.** Share one `circuit::Breaker` per
+upstream across callers. Existing pools keep their current behavior.
+After three reported failures this example blocks calls for 25 ms.
+The first arrival after cooldown probes recovery. During that probe,
+up to four calls per tenant (eight overall) can wait for at most 50 ms
+without occupying pool slots. A successful probe releases them in FIFO
+order for normal pool admission, which can still reject them.
+
+```rust
+use std::num::NonZeroU32;
+use tokio::time::{Duration, Instant};
+use yuzuriha::{Failure, Pool, circuit::{Admission, Breaker, Policy}};
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let lane = Pool::new(16).lane(12);
+let breaker = Breaker::new(
+    NonZeroU32::new(3).unwrap(),
+    Duration::from_millis(25),
+    Policy::DuringProbe { total: 8, per_tenant: 4 },
+);
+
+// Per request, with a trusted tenant ID and a single end-to-end deadline.
+let deadline = Instant::now() + Duration::from_millis(100);
+let until = deadline.min(Instant::now() + Duration::from_millis(50));
+let submit = |permit| {
+    lane.try_start(deadline, || async { Ok::<_, std::io::Error>(42) })
+        .map(|job| (permit, job))
+};
+let (permit, job) = match breaker.try_acquire(0, until)? {
+    Admission::Ready(p) => submit(p),
+    Admission::Waiting(ticket) => ticket.dispatch(submit).await?,
+}?;
+let result = job.await;
+match &result {
+    Ok(_) => permit.success(),
+    Err(Failure::Upstream(_)) => permit.failure(),
+    Err(Failure::Deadline) => drop(permit),
+}
+assert_eq!(result?, 42);
+# Ok(())
+# }
+```
+
+Classify failures according to your upstream. This example ignores
+deadlines because they can occur before dispatch. Drop the permit on
+cancellation or local rejection. A dropped probe releases its waiters
+with an error and permits immediate replacement. Use `Policy::Reject`
+for immediate refusal or `Policy::WhileOpen` to also wait across cooldowns
+and failed probes. Only new arrivals can probe. Drive tickets promptly
+or drop them, including when the caller disconnects. No automatic retries.
+
 ## Operating contract
 
 - **Authenticate first.** Resolve indices from trusted policy. Bound payload bytes separately and restrict access to snapshots.

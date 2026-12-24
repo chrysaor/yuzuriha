@@ -9,7 +9,7 @@ export const holdPolicies = ['apiBreaker', 'hold4', 'hold8'];
 export const outagePolicies = [...new Set([...breakerPolicies, ...holdPolicies, 'probe4', 'timed4'])];
 export const route = id => Math.floor(id / 8) % 2;
 
-export function trace(count, interval, outage = false) {
+export function trace(count, interval, outage = false, swing = false) {
   return phases.flatMap((phase, p) => Array.from({ length: count }, (_, i) => {
     const id = p * count + i;
     const tenant = phase === 'skew' ? Number(i % 10 === 9) : i % 2;
@@ -20,7 +20,12 @@ export function trace(count, interval, outage = false) {
       } else if (!tenant) kind = i % 8 === 2 ? 'cancel' : 'stall';
     }
     if (phase === 'slow' && !tenant) kind = 'slow';
-    return { id, tenant, phase, kind, scheduled: id * interval };
+    const job = { id, tenant, phase, kind, scheduled: id * interval };
+    if (swing) {
+      job.lookup_ms = route(id) === 0 ? 5 : [5, 40, 500, 5, 20][p];
+      if (job.lookup_ms === 500) job.kind = 'stall';
+    }
+    return job;
   }));
 }
 
@@ -105,6 +110,7 @@ export function profile(flag) {
       return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
+    case '--linux-swing':
     case '--linux-timed':
       return { service: 'adaptive', selected: ['apiBreaker', 'probe4', 'timed4'], interval: 1,
         limited: true, rounds: 20, phaseCount: 1000, linux: true };
