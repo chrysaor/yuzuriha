@@ -9,10 +9,11 @@ import { stallLimits, profile, modes, phases, trace, summarize } from './trace.m
 import { validateTrial } from './validate.mjs';
 
 const flag = process.argv[2] ?? '--limited-sustained';
-assert.ok(['--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
+assert.ok(['--linux-equal', '--linux-stalls', '--linux-split', '--linux-learned', '--linux-reserve', '--linux-symmetric', '--linux-peer', '--linux-width', '--limited-smoke', '--limited-sustained', '--linux-smoke', '--linux-sustained'].includes(flag));
 const { phaseCount = 500, rounds, linux, interval = 2, selected, service } = profile(flag);
 const reserve = flag === '--linux-reserve' || flag === '--linux-learned';
-const stalls = flag === '--linux-stalls';
+const equal = flag === '--linux-equal';
+const stalls = equal || flag === '--linux-stalls';
 const split = stalls || flag === '--linux-split';
 const byTenant = split || reserve || flag === '--linux-peer' || flag === '--linux-symmetric';
 const jobs = trace(phaseCount, interval);
@@ -113,9 +114,13 @@ if (process.exitCode) {
     if (byTenant) {
       const tenants = [0, 1].map(index => Object.fromEntries(Object.keys(outcomes).map(key =>
         [key, group.reduce((sum, row) => sum + row.tenants[index][key], 0)])));
-      totals.set(mode, { outcomes, tenants });
+      const phaseCounts = equal ? {
+        peerStallRejected: group.reduce((sum, row) => sum + row.tenantPhases[1].stall.rejected, 0),
+        recoveryDelivered: group.reduce((sum, row) => sum + row.tenantPhases[0].recovery.delivered, 0),
+      } : undefined;
+      totals.set(mode, { outcomes, tenants, phaseCounts });
       console.error(mode, JSON.stringify({
-        tenants,
+        tenants, phaseCounts,
         median_cpu_us_per_delivery: group.every(row => row.total.delivered > 0) ? cpu(group) : null,
         early_by_tenant: reserve ? [0, 1].map(i =>
           group.reduce((sum, row) => sum + row.early[i], 0)) : undefined,
@@ -154,12 +159,15 @@ if (process.exitCode) {
         console.error(name + ' / ' + reference, JSON.stringify({ ratio, diagnostic: true }));
         continue;
       }
+      const fewerRefusals = equal
+        ? candidate.phaseCounts.peerStallRejected < fixed.phaseCounts.peerStallRejected &&
+          candidate.phaseCounts.recoveryDelivered >= fixed.phaseCounts.recoveryDelivered
+        : stalls ? candidate.tenants[1].rejected < fixed.tenants[1].rejected
+          : candidate.outcomes.rejected < fixed.outcomes.rejected;
       console.error(name + ' / ' + reference, JSON.stringify({
         ratio,
         meetsCriteria: ratio !== null && ratio.ci95[0] >= .99 &&
-          (split ? candidate.outcomes.deadline <= fixed.outcomes.deadline &&
-            (stalls ? candidate.tenants[1].rejected < fixed.tenants[1].rejected :
-              candidate.outcomes.rejected < fixed.outcomes.rejected) :
+          (split ? candidate.outcomes.deadline <= fixed.outcomes.deadline && fewerRefusals :
             candidate.outcomes.deadline < fixed.outcomes.deadline) &&
           candidate.outcomes.rejected + (reserve ? candidate.outcomes.deadline : 0) <=
             fixed.outcomes.rejected + (reserve ? fixed.outcomes.deadline : 0) &&

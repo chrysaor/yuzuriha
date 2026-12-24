@@ -1441,3 +1441,23 @@ was rejected. Its paired ratio against split16 was 1.00521
 (1.00445–1.00586). This workload cannot identify the smallest adequate
 pool or justify 2,048 concurrent calls to a real upstream. Keep limits
 specific to the upstream and host budget.
+
+## Equal queues during stalls and recovery
+
+For #72 run `make load-linux-equal > target/equal.jsonl` and then
+`node bench/workers/load/sustained.mjs --linux-equal < target/equal.jsonl`.
+Keep #71's two simulated APIs, 1,000 scheduled arrivals/s, 100 ms
+deadline, 16 shared network slots, base of eight per tenant, 50 ms
+borrowing threshold and 32 fixed-size results per tenant. Vary only
+the queue bound for both tenants together. Twenty randomized triples
+compare four waiters each (split16), six (equal6) and eight (equal8).
+No configuration needs advance knowledge of which tenant will stall.
+
+Compare each candidate to split16 in the same run. Require fewer
+tenant 1 rejections during the stall, at least as many tenant 0
+deliveries in recovery and no loss of timely deliveries for either
+tenant across all phases. Also require no increase in total rejections
+or deadline misses and a paired delivery ratio lower 95% bound of at
+least 0.99. Separate the 10,000 deliberately stalled or cancelled
+tenant 0 calls from the 90,000 calls capable of success. A longer
+queue may turn refusals into timeouts without delivering more work.

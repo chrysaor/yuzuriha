@@ -127,7 +127,7 @@ async fn main() {
     let flag = std::env::args().nth(2);
     let split = matches!(
         flag.as_deref(),
-        Some("--split16" | "--split32" | "--peerWait16" | "--split2048")
+        Some("--split16" | "--split32" | "--peerWait16" | "--split2048" | "--equal6" | "--equal8")
     );
     let cpu = Arc::new(Semaphore::new(1));
 
@@ -157,6 +157,8 @@ async fn main() {
     let results = [(); 2].map(|_| Arc::new(Semaphore::new(result_limit)));
     let queue = match flag.as_deref() {
         Some("--peerWait16") => 16,
+        Some("--equal6") => 6,
+        Some("--equal8") => 8,
         _ if two_apis || reserve_ms.is_some() => 4,
         Some("--queue4" | "--symmetric4") => 4,
         Some("--queue8" | "--peer8" | "--peer16x8") => 8,
@@ -234,6 +236,8 @@ async fn main() {
                         && (first_queue == queue || (split && first_queue == 4)) =>
                 {
                     match (queue, reserve_ms) {
+                        (6, None) if split && cap == 16 && first_queue == 6 => "equal6",
+                        (8, None) if split && cap == 16 && first_queue == 8 => "equal8",
                         (16, None) if split && cap == 16 && first_queue == 4 => "peerWait16",
                         (4, None) if split && cap == 2048 => "split2048",
                         (4, None) if split && cap == 32 => "split32",

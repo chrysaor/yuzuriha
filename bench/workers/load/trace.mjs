@@ -63,6 +63,8 @@ export const stallLimits = new Map([
   ['split16', '16 4 4 32'],
   ['peerWait16', '16 4 16 32'],
   ['split2048', '2048 4 4 2052'],
+  ['equal6', '16 6 6 32'],
+  ['equal8', '16 8 8 32'],
 ]);
 export const noReserve = policy => splitPolicies.includes(policy) || stallLimits.has(policy);
 export const usesQueue = policy => noReserve(policy) || [...apiPolicies, 'reserve15', 'reserve45', 'symmetric4', 'queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
@@ -84,8 +86,11 @@ export function profile(flag) {
       return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
+    case '--linux-equal':
+      return { service: 'adaptive', selected: ['split16', 'equal6', 'equal8'], interval: 1,
+        limited: true, rounds: 20, phaseCount: 1000, linux: true };
     case '--linux-stalls':
-      return { service: 'adaptive', selected: [...stallLimits.keys()], interval: 1,
+      return { service: 'adaptive', selected: ['split16', 'peerWait16', 'split2048'], interval: 1,
         limited: true, rounds: 20, phaseCount: 1000, linux: true };
     case '--linux-split':
       return { service: 'adaptive', selected: splitPolicies, interval: 1,
