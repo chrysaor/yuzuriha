@@ -106,3 +106,13 @@ replay(rows => {
 replay(rows => {
   delete rows.find(row => row.policy === 'apiFixed').replies[0].reserve_ms;
 }, 1, '--linux-learned', learned);
+
+const split = readLines('linux-split.jsonl.gz');
+replay(() => {}, 0, '--linux-split', split);
+replay(rows => {
+  rows.find(row => row.policy === 'split16').replies[0].reserve_ms = 25;
+}, 1, '--linux-split', split);
+replay(rows => {
+  const wider = rows.find(row => row.policy === 'split32');
+  wider.replies.find(r => r.result === 'rejected').result = 'budget';
+}, 1, '--linux-split', split);

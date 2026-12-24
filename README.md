@@ -195,6 +195,12 @@ that permit before awaiting the consumer. Keep the result reservation
 and original deadline through delivery. For variable-size bodies, budget
 bytes too. A CPU permit cannot preempt blocking code.
 
+In a [two-API simulation](https://github.com/chrysaor/yuzuriha/blob/main/bench/workers/load/README.md#split-results-2026-12-24-kst)
+with 16 network slots and 1,000 arrivals/s, releasing the grant before
+consumer acknowledgement reduced rejections from 12,935 to 7,303 per
+100,000 arrivals. Deadlines stayed at 2,395. Most remaining rejections
+occurred while lookups were stalled.
+
 ### Did the request wait in the queue?
 
 **Requires 0.2.1 or later.** For this API, set `yuzuriha = "0.2.1"`

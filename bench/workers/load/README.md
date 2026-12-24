@@ -1333,3 +1333,44 @@ Each tenant can still queue four calls. Require fewer rejections, no
 increase in deadlines, no loss of either tenant's timely deliveries
 and a paired delivery ratio lower 95% bound of at least 0.99 against
 the baseline. Report end RSS separately from peak memory.
+
+### Split results, 2026-12-24 KST
+
+The [ARM64 run](https://github.com/chrysaor/yuzuriha/actions/runs/51481188322)
+at `28155ba` used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-V3
+vCPUs and 16,324,036 KiB RAM. The pinned #69 images ran on separate
+cores (service 0, generator 1), limited to 256 MiB each. Release fixture
+SHA-256 `82cc7b12e0457dc5b00032ec360cf7b6c59cdb17aea9f9cbc01832fc488593d2`.
+Maximum clock offset change was 1 ms. Local replay of all 60 trials
+matched the runner summary byte for byte.
+
+```sh
+gzip -dc bench/workers/load/linux-split.jsonl.gz | node bench/workers/load/sustained.mjs --linux-split
+```
+
+Each arm received 100,000 arrivals. Rates, successful p99 and final
+service RSS are medians across 20 trials. Peak RSS was not sampled.
+
+| Policy | Timely replies/s | p99 ms | Delivered T0 / T1 | Deadline | Cancelled | Rejected | Final RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| apiBase | 829.53 | 71.40 | 42,086 / 41,743 | 2,395 | 841 | 12,935 | 848 |
+| split16 | 887.33 | 53.38 | 47,703 / 41,764 | 2,395 | 835 | 7,303 | 852 |
+| split32 | 887.44 | 53.38 | 47,507 / 42,000 | 4,205 | 1,462 | 4,826 | 852 |
+
+| Rejections | Normal | Skew | Stall | Recovery | Slow consumer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| apiBase | 0 | 0 | 7,018 | 267 | 5,650 |
+| split16 | 0 | 0 | 7,007 | 296 | 0 |
+| split32 | 0 | 0 | 4,333 | 493 | 0 |
+
+Only split16 met all criteria. At the same network limit, total rejections
+fell 43.5% and timely deliveries rose by 5,638. The paired median delivery
+ratio was 1.06944 (95% bootstrap interval 1.06718–1.07196). Slow consumer
+p99 fell from 79.26 to 53.85 ms. Releasing grants after a complete read
+cannot free a lookup that is still stalled.
+
+The split32 ratio against baseline was 1.06991 (1.06794–1.07190).
+Compared with split16, admitting more work yielded 40 more timely replies,
+1,810 more deadlines and 627 more cancellations. The paired delivery
+ratio against split16 was 0.99994 (0.99934–1.00094). Prefer split16 for
+this workload. These results do not establish a universal pool size.
