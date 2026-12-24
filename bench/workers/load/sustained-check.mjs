@@ -40,6 +40,16 @@ function replay(change, expected, flag = '--limited-smoke', pilot = lines) {
         assert.equal(record.tenantPhases[0].stall.delivered, 0);
         assert.equal(record.tenantPhases[1].stall.cancelled, 0);
       }
+      if (flag === '--linux-hold') {
+        const { full, holdEnd, resumed } = record.holds;
+        assert.equal(full.delivered + holdEnd.delivered, 0);
+        if (record.policy === 'apiBreaker') {
+          assert.equal(full.rejected + holdEnd.rejected + resumed.delivered, 0);
+        } else {
+          assert.equal(record.repliesBlocked, 0);
+          assert.ok(full.rejected > 0 && holdEnd.rejected > 0);
+        }
+      }
       if (flag === '--linux-breaker') {
         const [healthy, affected] = record.apiPhases;
         assert.equal(affected.stall.delivered, 0);
@@ -196,3 +206,17 @@ replay(rows => {
   const candidate = rows.find(row => row.policy === 'apiBreaker');
   candidate.replies.find(r => r.result === 'rejected' && r.circuit === 'blocked').wait_us = 1;
 }, 1, '--linux-breaker', breaker);
+
+const hold = readLines('linux-hold.jsonl.gz');
+replay(() => {}, 0, '--linux-hold', hold);
+replay(rows => {
+  rows.find(row => row.policy === 'hold4').limits = '16 4 4 32 12 8';
+}, 1, '--linux-hold', hold);
+replay(rows => {
+  const queued = rows.find(row => row.policy === 'hold8');
+  queued.replies.find(r => r.circuit === 'resumed' && /^\d+$/.test(r.result)).circuit = 'holdEnd';
+}, 1, '--linux-hold', hold);
+replay(rows => {
+  const immediate = rows.find(row => row.policy === 'apiBreaker');
+  immediate.replies.find(r => r.circuit === 'blocked').circuit = 'full';
+}, 1, '--linux-hold', hold);

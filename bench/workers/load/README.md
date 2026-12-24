@@ -1777,3 +1777,54 @@ API 1 recovery deliveries, no increase in API 0 outage rejections or
 total deadlines, no loss of either tenant's timely deliveries and a
 paired delivery ratio lower 95% bound of at least 0.99. Report p99 of
 successful recovery calls and waiting costs even if these criteria pass.
+
+### Bounded circuit waiting results, 2026-12-24 KST
+
+The [ARM64 run](https://github.com/chrysaor/yuzuriha/actions/runs/51529872135)
+at `9902f2a` used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-V3
+vCPUs and 16,324,084 KiB RAM. The pinned #75 images ran on separate
+cores (service 0, generator 1) with 256 MiB each. Release fixture SHA-256
+`4cbece19d22bb39dd03bbef56f5368fb18f84e8ad132e75e3347b400819dc296`.
+Maximum clock offset change was 1 ms. All 60 trials completed. Local
+replay matched the runner summary byte for byte.
+
+```sh
+gzip -dc bench/workers/load/linux-hold.jsonl.gz | node bench/workers/load/sustained.mjs --linux-hold
+```
+
+Each arm received 100,000 arrivals. Rates, recovery p99 for successful
+calls and final service RSS are trial medians. Peak RSS was not sampled.
+
+| Places | Timely/s | Delivered T0 / T1 | Rejected | Deadline | Cancelled | Recovery p99 ms | Final RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| None | 885.23 | 52,647 / 36,648 | 10,050 | 525 | 130 | 24.05 | 938 |
+| 4 | 886.81 | 52,726 / 36,725 | 9,894 | 524 | 131 | 30.43 | 986 |
+| 8 | 886.89 | 52,716 / 36,740 | 9,886 | 527 | 131 | 44.56 | 980 |
+
+Exclude the 9,920 injected faults per arm for the eligible subset.
+All deadline misses and cancellations were among injected faults.
+The last two columns each cover 10,080 eligible arrivals.
+
+| Places | Eligible delivered | Eligible rejected | Healthy API rejections during outage | Affected API deliveries during recovery |
+| --- | ---: | ---: | ---: | ---: |
+| None | 89,295 | 785 | 206 | 9,501 |
+| 4 | 89,451 | 629 | 213 | 9,664 |
+| 8 | 89,456 | 624 | 209 | 9,692 |
+
+Of 2,743 calls held with four places, 2,593 expired at the hold limit
+and 150 resumed and delivered. With eight, 5,145 of 5,455 expired and
+310 resumed and delivered. Full queues immediately refused another
+6,497 and 3,793 calls respectively. Hold expiry was a rejection in
+every case, with median observed waits of 51.01 and 50.99 ms including
+timer scheduling. Median waits until dispatch for resumed calls were
+33.26 and 25.57 ms. All resumed deliveries occurred during recovery.
+Gross resumed counts cannot be treated as incremental deliveries.
+Eight places also saw 27 healthy API rejections during recovery,
+compared with zero for four and immediate refusal.
+
+Paired median delivery ratios against immediate refusal were 1.00173
+for four (95% bootstrap interval 1.00144–1.00217) and 1.00190 for eight
+(1.00114–1.00234). Eight against four was 1.00011 (0.99942–1.00051).
+Both improved eligible deliveries but missed the healthy API rejection
+criterion. Eight also added two deadlines. The small count differences
+do not establish a causal regression. Keep the experiment host-only.
