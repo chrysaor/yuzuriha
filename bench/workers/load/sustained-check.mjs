@@ -40,6 +40,17 @@ function replay(change, expected, flag = '--limited-smoke', pilot = lines) {
         assert.equal(record.tenantPhases[0].stall.delivered, 0);
         assert.equal(record.tenantPhases[1].stall.cancelled, 0);
       }
+      if (flag === '--linux-breaker') {
+        const [healthy, affected] = record.apiPhases;
+        assert.equal(affected.stall.delivered, 0);
+        assert.equal(healthy.stall.delivered + healthy.stall.rejected + healthy.stall.deadline, 504);
+        assert.equal(affected.stall.rejected + affected.stall.deadline + affected.stall.cancelled, 496);
+        assert.equal(record.repliesBlocked, affected.stall.blocked + affected.recovery.blocked);
+        if (record.policy === 'apiBreaker') {
+          assert.ok(affected.stall.blocked > 0);
+          assert.equal(affected.recovery.probes, 1);
+        } else assert.equal(record.repliesBlocked, 0);
+      }
       if (record.policy === 'liveQueue') {
         assert.ok(record.constrained[0].stall > 0);
         assert.equal(record.constrained[1].stall, 0);
@@ -172,3 +183,16 @@ replay(rows => {
   const candidate = rows.find(row => row.policy === 'freshQueue');
   delete candidate.replies[0].reopened_by;
 }, 1, '--linux-fresh', fresh);
+
+const breaker = readLines('linux-breaker.jsonl.gz');
+replay(() => {}, 0, '--linux-breaker', breaker);
+replay(rows => {
+  rows.find(row => row.policy === 'apiCap').limits = '16 4 4 32 16';
+}, 1, '--linux-breaker', breaker);
+replay(rows => {
+  rows.find(row => row.policy === 'apiShared').replies[0].circuit = 'probe';
+}, 1, '--linux-breaker', breaker);
+replay(rows => {
+  const candidate = rows.find(row => row.policy === 'apiBreaker');
+  candidate.replies.find(r => r.result === 'rejected' && r.circuit === 'blocked').wait_us = 1;
+}, 1, '--linux-breaker', breaker);

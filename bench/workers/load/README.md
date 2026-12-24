@@ -1693,3 +1693,54 @@ increase in eligible rejections or total deadlines, no loss of API 1
 recovery deliveries or either tenant's total deliveries and a paired
 delivery ratio lower 95% bound of at least 0.99. This experiment changes
 no library defaults.
+
+### Circuit breaker results, 2026-12-24 KST
+
+The [ARM64 run](https://github.com/chrysaor/yuzuriha/actions/runs/51525128762)
+at `950cdf4` used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-N2
+vCPUs and 16,324,080 KiB RAM. The pinned #74 images ran on separate
+cores (service 0, generator 1) with 256 MiB each. Release fixture SHA-256
+`c93c18f6e8fa5b55db900fbb69cb35a0bb3d686d04c3e584d960eed1608ce1d2`.
+Maximum clock offset change was 1 ms. All 60 trials completed. Local
+replay matched the runner summary byte for byte.
+
+```sh
+gzip -dc bench/workers/load/linux-breaker.jsonl.gz | node bench/workers/load/sustained.mjs --linux-breaker
+```
+
+Each arm received 100,000 arrivals. Rates, successful recovery p99 and
+final service RSS are trial medians. Final RSS does not measure peak use.
+
+| Policy | Timely/s | Delivered T0 / T1 | Rejected | Deadline | Cancelled | Recovery p99 ms | Final RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shared | 839.91 | 50,321 / 34,399 | 10,891 | 3,296 | 1,093 | 29.53 | 874 |
+| Cap | 869.28 | 51,792 / 35,923 | 7,843 | 3,443 | 999 | 43.10 | 872 |
+| Cap + breaker | 884.80 | 52,619 / 36,636 | 10,087 | 524 | 134 | 24.43 | 872 |
+
+The eligible subset excludes 9,920 fault injections per arm. All deadline
+misses and cancellations occurred in the injected group. The last two
+columns each cover 10,080 eligible arrivals.
+
+| Policy | Eligible delivered | Eligible rejected | Healthy API rejections during outage | Affected API deliveries during recovery |
+| --- | ---: | ---: | ---: | ---: |
+| Shared | 84,720 | 5,360 | 4,863 | 9,782 |
+| Cap | 87,715 | 2,365 | 1,832 | 9,670 |
+| Cap + breaker | 89,255 | 825 | 238 | 9,493 |
+
+The breaker blocked 8,670 injected calls and 587 recovery calls, all
+on API 1. Its 142 outage probes ended in 140 deadlines and two
+cancellations. Each trial had one successful recovery probe. API 0 saw
+no circuit blocks. Its 238 outage rejections still count against the
+host. Compared with the cap alone, the breaker added 1,540 timely
+deliveries but also 2,244 total rejections. A faster refusal during a
+fault does not establish a successful delivery.
+
+Median paired delivery ratios were 1.03515 for cap against shared
+(95% bootstrap interval 1.03436–1.03553), 1.05320 for cap plus breaker
+against shared (1.05199–1.05411) and 1.01761 for cap plus breaker
+against cap (1.01638–1.01866). The breaker reduced healthy API
+rejections during the outage by 95.1% against sharing, but API 1 lost
+289 recovery deliveries against sharing and 177 against the cap.
+Neither variant passed all criteria. Keep the breaker experimental.
+A shared breaker assumes a common upstream failure domain. Tenant-specific
+faults need separate evaluation before sharing state across tenants.
