@@ -1461,3 +1461,48 @@ or deadline misses and a paired delivery ratio lower 95% bound of at
 least 0.99. Separate the 10,000 deliberately stalled or cancelled
 tenant 0 calls from the 90,000 calls capable of success. A longer
 queue may turn refusals into timeouts without delivering more work.
+
+### Equal queue results, 2026-12-24 KST
+
+The [ARM64 run](https://github.com/chrysaor/yuzuriha/actions/runs/51501798188)
+at `6cf6ece` used Ubuntu 24.04, Linux 7.0.0-1020-azure, four Neoverse-N2
+vCPUs and 16,324,120 KiB RAM. The pinned #71 images used separate cores
+(service 0, generator 1) with 256 MiB each. Release fixture SHA-256
+`d2cc5c2e808119b8b7dc7fc623edb2237270307baf23a208d9a46de9995a5bb3`.
+Maximum clock offset change was 1 ms. All 60 trials completed. Local
+replay matched the runner summary byte for byte.
+
+```sh
+gzip -dc bench/workers/load/linux-equal.jsonl.gz | node bench/workers/load/sustained.mjs --linux-equal
+```
+
+Each arm received 100,000 scheduled arrivals. Timely rates, successful
+recovery p99 and final service RSS are trial medians. Peak RSS was not sampled.
+
+| Queue per tenant | Timely/s | Delivered T0 / T1 | Rejected | Deadline | Cancelled | Recovery p99 ms | Final RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 887.51 | 47,724 / 41,764 | 7,269 | 2,379 | 864 | 26.34 | 852 |
+| 6 | 889.65 | 47,720 / 41,999 | 6,690 | 2,653 | 938 | 31.79 | 856 |
+| 8 | 889.77 | 47,763 / 41,996 | 6,283 | 2,920 | 1,038 | 39.83 | 852 |
+
+Exclude only tenant 0 during the stall when counting the 90,000 calls
+capable of success per arm. Each of the last two columns covers 10,000
+calls within this subset.
+
+| Queue | Eligible delivered | Eligible rejected | Eligible deadline | T1 stall rejections | T0 recovery deliveries |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | 89,488 | 511 | 1 | 236 | 9,724 |
+| 6 | 89,719 | 281 | 0 | 1 | 9,720 |
+| 8 | 89,759 | 241 | 0 | 4 | 9,763 |
+
+Eight waiters reduced eligible rejections by 52.8% and added 271 timely
+deliveries compared with four. Among the 10,000 injected faults, deadlines
+rose from 2,378 to 2,920 and cancellations from 864 to 1,038. Total
+deadlines therefore increased by 541. Recovery p99 also increased.
+Six waiters added 274 total deadlines and lost four recovery deliveries.
+
+The median paired delivery ratios against four were 1.00255 for six
+(95% bootstrap interval 1.00093–1.00435) and 1.00348 for eight
+(1.00081–1.00437). Neither met all predeclared criteria. Keep four as
+the experimental baseline. These synthetic calls cannot establish a
+production default or predict whether a real request will succeed.

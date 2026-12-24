@@ -135,3 +135,12 @@ replay(rows => {
 replay(rows => {
   delete rows.find(row => row.policy === 'peerWait16').limits;
 }, 1, '--linux-stalls', stalls);
+
+const equal = readLines('linux-equal.jsonl.gz');
+replay(() => {}, 0, '--linux-equal', equal);
+replay(rows => {
+  rows.find(row => row.policy === 'equal6').limits = '16 4 6 32';
+}, 1, '--linux-equal', equal);
+replay(rows => {
+  rows.find(row => row.policy === 'equal8').limits = '16 8 4 32';
+}, 1, '--linux-equal', equal);

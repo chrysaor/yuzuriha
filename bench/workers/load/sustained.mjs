@@ -118,6 +118,12 @@ if (process.exitCode) {
         peerStallRejected: group.reduce((sum, row) => sum + row.tenantPhases[1].stall.rejected, 0),
         recoveryDelivered: group.reduce((sum, row) => sum + row.tenantPhases[0].recovery.delivered, 0),
       } : undefined;
+      if (equal) {
+        const fault = group.map(row => row.tenantPhases[0].stall);
+        const eligible = Object.fromEntries(Object.entries(outcomes).map(([key, count]) =>
+          [key, count - fault.reduce((sum, phase) => sum + phase[key], 0)]));
+        console.error(mode, JSON.stringify({ eligible }));
+      }
       totals.set(mode, { outcomes, tenants, phaseCounts });
       console.error(mode, JSON.stringify({
         tenants, phaseCounts,
