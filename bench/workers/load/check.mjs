@@ -262,3 +262,10 @@ assert.equal(queueTarget(5000, 4994, { median: 1.1 }), 'missed');
 assert.equal(queueTarget(5000, 5000, { median: .999 }), 'missed');
 assert.equal(queueTarget(5000, 5000, null), 'inconclusive');
 assert.throws(() => queueTarget(5001, 5000, { median: 1 }));
+
+// A budget refusal is still a rejection unless it reaches the caller late.
+const early = { ...ok, result: 'budget', end: job.scheduled + 99 };
+assert.equal(summarize([job], [early]).rejected, 1);
+const late = summarize([job], [{ ...early, end: job.scheduled + 100 }]);
+assert.equal(late.deadline, 1);
+assert.equal(late.rejected, 0);

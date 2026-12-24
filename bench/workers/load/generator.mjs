@@ -32,7 +32,7 @@ try {
       assert.equal(fields.length, queued ? 3 : 2);
       const [id, result, wait] = fields;
       assert.match(id, /^\d+$/);
-      assert.match(result, /^(?:\d+|cancelled|deadline|rejected)$/);
+      assert.match(result, /^(?:\d+|cancelled|deadline|rejected|budget)$/);
       if (queued) assert.match(wait, /^\d+$/);
       row.replies.push({ id: Number(id), result, end, wait_us: queued ? Number(wait) : undefined });
     }

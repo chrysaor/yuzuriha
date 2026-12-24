@@ -1,5 +1,12 @@
 name: Symmetric borrowing measurements
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      study:
+        type: choice
+        options: [symmetric, reserve]
+        default: symmetric
+        required: true
 permissions:
   contents: read
 
@@ -29,16 +36,18 @@ jobs:
             echo "${image^^}_IMAGE=$id" >> "$GITHUB_ENV"
           done
       - name: Measure and replay all three policies
+        env:
+          STUDY: ${{ inputs.study }}
         run: |
-          make load-linux-symmetric > symmetric.jsonl
-          node bench/workers/load/sustained.mjs --linux-symmetric < symmetric.jsonl > summary.jsonl
+          make "load-linux-$STUDY" > "$STUDY.jsonl"
+          node bench/workers/load/sustained.mjs "--linux-$STUDY" < "$STUDY.jsonl" > summary.jsonl
       - name: Preserve every attempted round
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: symmetric
+          name: ${{ inputs.study }}
           path: |
-            symmetric.jsonl
+            ${{ inputs.study }}.jsonl
             summary.jsonl
       - name: Check cleanup
         if: always()

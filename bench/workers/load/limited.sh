@@ -10,7 +10,7 @@ sh bench/workers/load/build-linux.sh >"$dir/warm"
 chmod 755 "$dir/warm"
 cp bench/workers/load/node.mjs bench/workers/load/trace.mjs bench/workers/load/admission.mjs "$dir/bench/workers/load/"
 case "$1" in
-    --linux-smoke|--linux-sustained|--linux-width|--linux-peer|--linux-symmetric)
+    --linux-smoke|--linux-sustained|--linux-width|--linux-peer|--linux-symmetric|--linux-reserve)
         cp bench/workers/load/generator.mjs bench/workers/load/limited.mjs "$dir/bench/workers/load/" ;;
 esac
 cp typescript/examples/lookup.ts "$dir/typescript/examples/"

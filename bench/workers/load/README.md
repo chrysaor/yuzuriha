@@ -1147,3 +1147,36 @@ waiting (95% bootstrap interval 1.038–1.055) and 1.114× with waiting
 trial p99 admission wait including expiry was 78.51 ms for tenant 0
 and 7.81 ms for tenant 1. Identical queue capacities still yield very
 different waits. Keep library defaults unchanged.
+
+## Reserving time for execution
+
+[Study #68](https://github.com/chrysaor/yuzuriha/issues/68) keeps the
+symmetric four-entry queues, 16 shared slots and 50 ms borrowing threshold
+of #67. Compare the original 100 ms deadline with two host policies that
+stop waiting when 15 or 45 ms remain. Neither policy reads the simulated
+job type. The first allows time for a nominal 10 ms lookup plus margin.
+The second also allows time for 30 ms of slow consumption.
+
+The host rejects arrivals already inside the reserve. For admitted
+requests, a timer drops a still-waiting ticket at the cutoff and an entry
+check covers late polling after promotion. No lookup starts at or beyond
+the cutoff. Once work starts, it keeps the original deadline. A budget
+refusal arriving before the caller deadline counts as a rejection.
+A late response counts as a deadline outcome. The separate budget count
+identifies the reason and must not be added to the terminal totals.
+Admission time includes executor delay and time through refusal or expiry
+for jobs that never start.
+
+Run the [manual workflow](../../../.github/workflows/symmetric.yml)
+with `study=reserve`, or use the pinned Linux setup above.
+
+```sh
+make load-linux-reserve > target/reserve.jsonl
+node bench/workers/load/sustained.mjs --linux-reserve < target/reserve.jsonl > target/reserve-summary.jsonl
+```
+
+Each of 20 randomized triples uses five one-second phases at 1,000
+arrivals/s. Favor a reserve only with fewer deadlines, no increase in
+combined deadline and rejection outcomes, no loss of timely replies
+for either tenant and a lower paired 95% delivery ratio bound of at
+least 0.99. This experiment changes the benchmark host only.

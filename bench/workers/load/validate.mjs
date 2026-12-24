@@ -8,6 +8,7 @@ export function validateTrial(row, jobs) {
   assert.equal(row.sent.length, jobs.length);
   assert.deepEqual(row.total, summarize(jobs, row.replies));
   for (const [i, reply] of row.replies.entries()) {
+    if (reply.result === 'budget') assert.ok(['reserve15', 'reserve45'].includes(row.policy));
     const sent = row.sent[reply.id];
     assert.ok(Number.isFinite(sent));
     if (reply.id) assert.ok(sent >= row.sent[reply.id - 1]);

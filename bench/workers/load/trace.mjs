@@ -29,11 +29,12 @@ export function summarize(jobs, replies) {
     const elapsed = end - job.scheduled;
     assert.ok(Number.isFinite(elapsed) && elapsed >= 0);
     if (result === 'cancelled') assert.equal(job.kind, 'cancel');
-    else if (!['deadline', 'rejected'].includes(result)) {
+    else if (!['deadline', 'rejected', 'budget'].includes(result)) {
       assert.ok(['normal', 'slow'].includes(job.kind));
       assert.equal(result, String(job.tenant * 1000000 + id + 1), 'wrong identity or value');
     }
     if (elapsed >= budget || result === 'deadline') counts.deadline++;
+    else if (result === 'budget') counts.rejected++;
     else if (result === 'rejected' || result === 'cancelled') counts[result]++;
     else {
       counts.delivered++;
@@ -55,7 +56,7 @@ export function checkSamples(samples) {
   }
 }
 
-export const usesQueue = policy => ['symmetric4', 'queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
+export const usesQueue = policy => ['reserve15', 'reserve45', 'symmetric4', 'queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
 
 export function profile(flag) {
   switch (flag) {
@@ -74,6 +75,9 @@ export function profile(flag) {
       return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
+    case '--linux-reserve':
+      return { service: 'adaptive', selected: ['symmetric4', 'reserve15', 'reserve45'], interval: 1,
+        limited: true, rounds: 20, phaseCount: 1000, linux: true };
     case '--linux-symmetric':
       return { service: 'adaptive', selected: ['slots16', 'symmetric', 'symmetric4'], interval: 1,
         limited: true, rounds: 20, phaseCount: 1000, linux: true };

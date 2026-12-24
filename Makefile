@@ -32,6 +32,7 @@ test:
 	cargo test --locked --all-targets
 	cargo test --locked --doc
 	cargo test --locked --manifest-path bench/Cargo.toml --bin yuzuriha-loopback -- --skip local_accounting
+	cargo test --locked --manifest-path bench/Cargo.toml --bin warm
 	cargo test --locked --manifest-path bench/Cargo.toml --bin handoff
 	cargo test --locked --manifest-path bench/Cargo.toml --bin tenant_api
 
@@ -140,8 +141,8 @@ $(LOAD_TARGETS):
 	@node bench/workers/load/policy-check.mjs
 	@node bench/workers/load/run.mjs --$(patsubst load-%,%,$@)
 
-.PHONY: load-limited load-limited-smoke load-linux-smoke load-linux-sustained load-linux-width load-linux-peer load-linux-symmetric load-limited-sustained load-limited-policy load-limited-queue load-limited-headroom
-load-limited load-limited-smoke load-linux-smoke load-linux-sustained load-linux-width load-linux-peer load-linux-symmetric load-limited-sustained load-limited-policy load-limited-queue load-limited-headroom:
+.PHONY: load-limited load-limited-smoke load-linux-smoke load-linux-sustained load-linux-width load-linux-peer load-linux-symmetric load-linux-reserve load-limited-sustained load-limited-policy load-limited-queue load-limited-headroom
+load-limited load-limited-smoke load-linux-smoke load-linux-sustained load-linux-width load-linux-peer load-linux-symmetric load-linux-reserve load-limited-sustained load-limited-policy load-limited-queue load-limited-headroom:
 	@node bench/workers/load/check.mjs
 	@sh bench/workers/load/limited.sh --$(patsubst load-%,%,$@)
 

@@ -11,7 +11,45 @@ use tokio::{
 };
 use yuzuriha::{AdaptivePool, AdmissionError, Failure, Tenant, TenantPolicy};
 
-async fn work(id: usize, tenant: usize, kind: &str) -> Result<usize, ()> {
+#[derive(Debug, PartialEq, Eq)]
+enum Stop {
+    Cancelled,
+    Budget,
+}
+
+// The outer timer ends only the wait for admission. The original pool
+// deadline remains in force once the operation has entered.
+async fn run_until_started(
+    job: impl Future<Output = Result<usize, Failure<Stop>>>,
+    started: &OnceLock<Duration>,
+    cutoff: Instant,
+) -> Result<usize, Failure<Stop>> {
+    tokio::pin!(job);
+    match timeout_at(cutoff, &mut job).await {
+        Ok(result) => result,
+        Err(_) if started.get().is_some() => job.await,
+        Err(_) => Err(Failure::Upstream(Stop::Budget)),
+    }
+}
+
+async fn enter(
+    marker: Option<&OnceLock<Duration>>,
+    submitted: Instant,
+    cutoff: Option<Instant>,
+    operation: impl Future<Output = Result<usize, Stop>>,
+) -> Result<usize, Stop> {
+    // A ready grant may win the timeout poll exactly at the cutoff.
+    let now = Instant::now();
+    if cutoff.is_some_and(|end| now >= end) {
+        return Err(Stop::Budget);
+    }
+    if let Some(marker) = marker {
+        marker.set(now - submitted).unwrap();
+    }
+    operation.await
+}
+
+async fn work(id: usize, tenant: usize, kind: &str) -> Result<usize, Stop> {
     // Cancel a stalled lookup or hold the slot through consumer acknowledgement.
     match kind {
         "stall" => return std::future::pending().await,
@@ -20,7 +58,7 @@ async fn work(id: usize, tenant: usize, kind: &str) -> Result<usize, ()> {
             tokio::time::timeout(Duration::from_millis(5), stalled)
                 .await
                 .unwrap_err();
-            return Err(());
+            return Err(Stop::Cancelled);
         }
         "normal" | "slow" => sleep(Duration::from_millis(10)).await,
         _ => panic!("unknown scenario"),
@@ -32,12 +70,13 @@ async fn work(id: usize, tenant: usize, kind: &str) -> Result<usize, ()> {
     Ok(result)
 }
 
-fn report(id: usize, result: Result<usize, Failure<()>>, wait_us: Option<u128>) {
+fn report(id: usize, result: Result<usize, Failure<Stop>>, wait_us: Option<u128>) {
     let suffix = wait_us.map_or_else(String::new, |us| format!(" {us}"));
     match result {
         Ok(value) => println!("{id} {value}{suffix}"),
         Err(Failure::Deadline) => println!("{id} deadline{suffix}"),
-        Err(Failure::Upstream(())) => println!("{id} cancelled{suffix}"),
+        Err(Failure::Upstream(Stop::Budget)) => println!("{id} budget{suffix}"),
+        Err(Failure::Upstream(Stop::Cancelled)) => println!("{id} cancelled{suffix}"),
     }
 }
 
@@ -46,13 +85,20 @@ async fn main() {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
     let flag = std::env::args().nth(2);
-    let symmetric = matches!(flag.as_deref(), Some("--symmetric" | "--symmetric4"));
+    let reserve_ms = match flag.as_deref() {
+        Some("--reserve15") => Some(15),
+        Some("--reserve45") => Some(45),
+        _ => None,
+    };
+    let symmetric =
+        reserve_ms.is_some() || matches!(flag.as_deref(), Some("--symmetric" | "--symmetric4"));
     let cap = match flag.as_deref() {
         _ if symmetric => 16,
         Some("--slots16" | "--dynamic16" | "--peer16x8") if mode == "adaptive" => 16,
         _ => 8,
     };
     let queue = match flag.as_deref() {
+        _ if reserve_ms.is_some() => 4,
         Some("--queue4" | "--symmetric4") => 4,
         Some("--queue8" | "--peer8" | "--peer16x8") => 8,
         Some("--queue16") => 16,
@@ -121,9 +167,11 @@ async fn main() {
                         && peer_policy == policy
                         && first_queue == queue =>
                 {
-                    match queue {
-                        0 => "symmetric",
-                        4 => "symmetric4",
+                    match (queue, reserve_ms) {
+                        (0, None) => "symmetric",
+                        (4, None) => "symmetric4",
+                        (4, Some(15)) => "reserve15",
+                        (4, Some(45)) => "reserve45",
                         _ => panic!("unexpected symmetric queue"),
                     }
                 }
@@ -171,19 +219,32 @@ async fn main() {
         }
         let submitted = Instant::now();
         let at = submitted + Duration::from_millis((due - now).min(100));
+        let cutoff = reserve_ms.map(|ms| at - Duration::from_millis(ms));
+        if cutoff.is_some_and(|end| submitted >= end) {
+            println!("{id} budget 0");
+            continue;
+        }
         let started = (queue > 0).then(|| Arc::new(OnceLock::new()));
         let marker = started.clone();
         let op = move || async move {
-            if let Some(marker) = marker {
-                marker.set(submitted.elapsed()).unwrap();
-            }
-            work(id, tenant, &kind).await
+            enter(
+                marker.as_deref(),
+                submitted,
+                cutoff,
+                work(id, tenant, &kind),
+            )
+            .await
         };
         if mode == "adaptive" {
             match pool.try_start(tenant, 0, at, op) {
                 Ok(job) => {
                     jobs.spawn(async move {
-                        let result = job.await;
+                        let result = match cutoff {
+                            Some(end) => {
+                                run_until_started(job, started.as_deref().unwrap(), end).await
+                            }
+                            None => job.await,
+                        };
                         // A deadline may fire before dispatch or during work.
                         let wait = started.map(|marker| {
                             marker
@@ -230,4 +291,67 @@ async fn main() {
     assert_eq!(pool.snapshot().queued, [0, 0]);
     assert_eq!(slots.available_permits(), cap);
     assert_eq!(first_slots.available_permits(), cap / 2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::advance;
+
+    #[tokio::test(start_paused = true)]
+    async fn delayed_grant_at_cutoff_never_polls_work() {
+        let marker = OnceLock::new();
+        let now = Instant::now();
+        let cutoff = now + Duration::from_millis(55);
+        let job = enter(Some(&marker), now, Some(cutoff), async {
+            panic!("late work")
+        });
+        advance(Duration::from_millis(55)).await;
+        assert_eq!(job.await, Err(Stop::Budget));
+        assert!(marker.get().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_ticket_expires_but_started_work_keeps_its_deadline() {
+        let pool = AdaptivePool::new(
+            1,
+            vec![1],
+            vec![Tenant {
+                base: 1,
+                max: 1,
+                queue: 1,
+                weight: 1,
+                routes: vec![1],
+            }],
+        )
+        .unwrap();
+        let now = Instant::now();
+        let deadline = now + Duration::from_millis(100);
+        let cutoff = now + Duration::from_millis(15);
+        let held = pool
+            .try_start(0, 0, deadline, std::future::pending::<Result<(), ()>>)
+            .unwrap();
+        let marker = OnceLock::new();
+        let queued = pool
+            .try_start(0, 0, deadline, || async { panic!("still blocked") })
+            .unwrap();
+        assert_eq!(
+            run_until_started(queued, &marker, cutoff).await,
+            Err(Failure::Upstream(Stop::Budget))
+        );
+        assert_eq!(pool.snapshot().queued, [0]);
+        assert_eq!(pool.snapshot().active, 1);
+        drop(held);
+        let cutoff = now + Duration::from_millis(25);
+        let job = pool
+            .try_start(0, 0, deadline, || {
+                enter(Some(&marker), now, Some(cutoff), async {
+                    sleep(Duration::from_millis(40)).await;
+                    Ok(42)
+                })
+            })
+            .unwrap();
+        assert_eq!(run_until_started(job, &marker, cutoff).await, Ok(42));
+        assert_eq!(pool.snapshot().active, 0);
+    }
 }
