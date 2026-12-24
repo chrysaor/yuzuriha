@@ -66,6 +66,7 @@ export const stallLimits = new Map([
   ['equal6', '16 6 6 32'],
   ['equal8', '16 8 8 32'],
   ['liveQueue', '16 8 8 32'],
+  ['freshQueue', '16 8 8 32'],
 ]);
 export const noReserve = policy => splitPolicies.includes(policy) || stallLimits.has(policy);
 export const usesQueue = policy => noReserve(policy) || [...apiPolicies, 'reserve15', 'reserve45', 'symmetric4', 'queue4', 'peer8', 'peer16x8', 'queue8', 'queue16', 'queued', 'burst', 'pressure', 'recovery', 'reserved', 'five', 'elastic'].includes(policy);
@@ -87,6 +88,9 @@ export function profile(flag) {
       return { service: 'adaptive', selected: ['dynamic', 'queue8', 'queue16'], limited: true, rounds: 20 };
     case '--limited-policy':
       return { service: 'adaptive', selected: ['shared', 'fixed', 'dynamic'], limited: true, rounds: 20 };
+    case '--linux-fresh':
+      return { service: 'adaptive', selected: ['split16', 'liveQueue', 'freshQueue'], interval: 1,
+        limited: true, rounds: 20, phaseCount: 1000, linux: true };
     case '--linux-live':
       return { service: 'adaptive', selected: ['split16', 'equal8', 'liveQueue'], interval: 1,
         limited: true, rounds: 20, phaseCount: 1000, linux: true };

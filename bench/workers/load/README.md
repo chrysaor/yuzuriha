@@ -1581,3 +1581,29 @@ for live (95% bootstrap interval 0.99683–0.99988) and 1.00223 for eight
 Neither candidate passed all criteria. Keep the fixed four baseline.
 A slow outstanding lookup can outlast the fault and constrain new,
 healthy requests during recovery.
+
+## Restore queue capacity on a fresh success
+
+For #74 run `make load-linux-fresh > target/fresh.jsonl` followed by
+`node bench/workers/load/sustained.mjs --linux-fresh < target/fresh.jsonl`.
+Use #73's workload, 16 network slots, 1,000 scheduled calls/s, 100 ms
+deadline and the same #72 criteria against split16. Randomize 20 triples
+of split16, liveQueue and freshQueue. Compare recovery deliveries, recovery
+p99, eligible rejections and deadlines with liveQueue within the same run.
+
+FreshQueue opens a separate signal per tenant when the sampled queue
+limit falls to four. Only calls admitted under that signal can set it.
+The first successful lookup taking less than 50 ms and completing before
+its original deadline supplies its start time. At the next arrival for
+that tenant, discard observations that started before that lookup.
+Keep all tickets, deadlines and borrowing limits. Newer lookups remain
+visible and can constrain the queue again. Natural recovery retires the
+signal so a late completion cannot reopen a later incident.
+
+The last reply field is zero unless this decision reopens the queue
+while slow work remains. Otherwise it is the source request ID plus one.
+The reported age reflects the retained observations. Replay checks
+source identity, order, tenant and limits. It cannot infer internal
+lookup completion time from the later consumer acknowledgement.
+Count actual overrides separately. An arrival stream with no overrides
+does not demonstrate a benefit from the signal.

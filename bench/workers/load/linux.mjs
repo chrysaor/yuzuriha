@@ -24,7 +24,7 @@ export async function linuxTrial(row) {
     driver?.child.kill('SIGKILL');
   }, row.count * 5 * row.interval + 15_000);
   try {
-    const protocol = row.policy === 'liveQueue' ? 'live' :
+    const protocol = row.policy === 'freshQueue' ? 'fresh' : row.policy === 'liveQueue' ? 'live' :
       apiPolicies.includes(row.policy) || noReserve(row.policy) ? 'api' : usesQueue(row.policy) ? 'queued' : 'direct';
     driver = start('generator', generator, [String(row.count), String(row.interval), protocol], 1);
     assert.equal((await service.lines.next()).value, 'ready');

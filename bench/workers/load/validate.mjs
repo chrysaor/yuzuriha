@@ -7,9 +7,25 @@ export function validateTrial(row, jobs) {
   assert.equal(row.interval, jobs[1].scheduled - jobs[0].scheduled);
   assert.equal(row.sent.length, jobs.length);
   assert.deepEqual(row.total, summarize(jobs, row.replies));
+  const fresh = row.policy === 'freshQueue';
+  const byId = fresh ? new Map(row.replies.map(r => [r.id, r])) : null;
+  const used = new Set();
   for (const [i, reply] of row.replies.entries()) {
     if (reply.result === 'budget') assert.ok(['apiFixed', 'apiLearned', 'reserve15', 'reserve45'].includes(row.policy));
-    if (row.policy === 'liveQueue') {
+    if (fresh) {
+      assert.ok(Number.isSafeInteger(reply.reopened_by) && reply.reopened_by >= 0);
+      if (reply.reopened_by) {
+        const source = byId.get(reply.reopened_by - 1);
+        assert.ok(source && source.id < reply.id && !used.has(source.id));
+        used.add(source.id);
+        assert.equal(jobs[source.id].tenant, jobs[reply.id].tenant);
+        assert.ok(['normal', 'slow'].includes(jobs[source.id].kind));
+        assert.ok(!['rejected', 'cancelled'].includes(source.result));
+        assert.equal(source.queue_limit, 4);
+        assert.equal(reply.queue_limit, 8);
+      }
+    } else assert.equal(reply.reopened_by, undefined);
+    if (fresh || row.policy === 'liveQueue') {
       assert.ok(Number.isSafeInteger(reply.oldest_us) && reply.oldest_us >= 0);
       assert.equal(reply.queue_limit, reply.oldest_us >= 50_000 ? 4 : 8);
       if (reply.id < 2) assert.equal(reply.oldest_us, 0);

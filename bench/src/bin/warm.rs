@@ -49,6 +49,50 @@ impl LiveLookups {
     }
 }
 
+// An incident has its own signal. A late completion can only write to
+// the incident in which it was admitted, even after natural recovery.
+#[derive(Default)]
+struct Signal(OnceLock<(usize, Instant)>);
+
+impl Signal {
+    fn observe(&self, id: usize, start: Instant, deadline: Instant, result: &Result<usize, Stop>) {
+        let now = Instant::now();
+        if result.is_ok() && now < deadline && now - start < Duration::from_millis(50) {
+            let _ = self.0.set((id, start));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Recovery(Option<Arc<Signal>>);
+
+impl Recovery {
+    // Zero means no override. Otherwise record the source request ID plus one.
+    fn update(
+        &mut self,
+        live: &mut LiveLookups,
+        now: Instant,
+        sample: &mut (usize, u128),
+    ) -> usize {
+        if sample.0 == 8 {
+            self.0 = None;
+            return 0;
+        }
+        let signal = self.0.get_or_insert_with(Arc::default);
+        let Some(&(id, start)) = signal.0.get() else {
+            return 0;
+        };
+        // Retire observations, never tickets. Preserve queued and newer work.
+        live.0.retain(|weak| {
+            weak.upgrade()
+                .is_some_and(|marker| marker.get().is_none_or(|t| *t >= start))
+        });
+        *sample = live.sample(now);
+        self.0 = (sample.0 == 4).then(Arc::default);
+        if sample.0 == 8 { id + 1 } else { 0 }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Stop {
     Cancelled,
@@ -157,7 +201,9 @@ async fn main() {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(mode.as_str(), "adaptive" | "tokio"));
     let flag = std::env::args().nth(2);
-    let adaptive_queue = flag.as_deref() == Some("--liveQueue");
+    let fresh = flag.as_deref() == Some("--freshQueue");
+    let adaptive_queue = fresh || flag.as_deref() == Some("--liveQueue");
+    let mut recovery: [Recovery; 2] = Default::default();
     let mut live: [LiveLookups; 2] = Default::default();
     let split = adaptive_queue
         || matches!(
@@ -200,7 +246,7 @@ async fn main() {
     let queue = match flag.as_deref() {
         Some("--peerWait16") => 16,
         Some("--equal6") => 6,
-        Some("--equal8" | "--liveQueue") => 8,
+        Some("--equal8" | "--liveQueue" | "--freshQueue") => 8,
         _ if two_apis || reserve_ms.is_some() => 4,
         Some("--queue4" | "--symmetric4") => 4,
         Some("--queue8" | "--peer8" | "--peer16x8") => 8,
@@ -279,6 +325,7 @@ async fn main() {
                 {
                     match (queue, reserve_ms) {
                         (6, None) if split && cap == 16 && first_queue == 6 => "equal6",
+                        (8, None) if fresh && cap == 16 && first_queue == 8 => "freshQueue",
                         (8, None) if adaptive_queue && cap == 16 && first_queue == 8 => "liveQueue",
                         (8, None) if split && cap == 16 && first_queue == 8 => "equal8",
                         (16, None) if split && cap == 16 && first_queue == 4 => "peerWait16",
@@ -338,9 +385,23 @@ async fn main() {
         let lookup_ms = if two_apis { [5, 20][api] } else { 10 };
         let estimate = (flag.as_deref() == Some("--apiLearned")).then(|| estimates[api].clone());
         let reserve_ms = estimate.as_ref().map(|e| e.reserve_ms()).or(reserve_ms);
-        let sample = adaptive_queue.then(|| live[tenant].sample(Instant::now()));
+        let mut signal = None;
+        let mut reopened_by = 0;
+        let sample = adaptive_queue.then(|| {
+            let now = Instant::now();
+            let mut sample = live[tenant].sample(now);
+            if fresh {
+                reopened_by = recovery[tenant].update(&mut live[tenant], now, &mut sample);
+                signal = recovery[tenant].0.clone();
+            }
+            sample
+        });
         let telemetry = if let Some((limit, age)) = sample {
-            format!(" 0 {limit} {age}")
+            if fresh {
+                format!(" 0 {limit} {age} {reopened_by}")
+            } else {
+                format!(" 0 {limit} {age}")
+            }
         } else if two_apis {
             format!(" {}", reserve_ms.unwrap_or(0))
         } else {
@@ -378,10 +439,11 @@ async fn main() {
         let started = (queue > 0).then(|| Arc::new(OnceLock::new()));
         let marker = started.clone();
         let op = move || async move {
+            let start = Instant::now();
             if let Some(lookup) = &lookup {
-                lookup.set(Instant::now()).unwrap();
+                lookup.set(start).unwrap();
             }
-            enter(
+            let result = enter(
                 marker.as_deref(),
                 submitted,
                 cutoff,
@@ -393,7 +455,11 @@ async fn main() {
                     estimate.as_deref(),
                 ),
             )
-            .await
+            .await;
+            if let Some(signal) = signal {
+                signal.observe(id, start, at, &result);
+            }
+            result
         };
         if mode == "adaptive" {
             match pool.try_start(tenant, api, at, op) {
@@ -483,6 +549,53 @@ async fn main() {
 mod tests {
     use super::*;
     use tokio::time::advance;
+
+    #[tokio::test(start_paused = true)]
+    async fn fresh_success_reopens_only_its_tenant_and_keeps_newer_observations() {
+        let [mut a, mut b]: [LiveLookups; 2] = Default::default();
+        let [mut ra, mut rb]: [Recovery; 2] = Default::default();
+        let old = a.track();
+        let peer = b.track();
+        old.set(Instant::now()).unwrap();
+        peer.set(Instant::now()).unwrap();
+        advance(Duration::from_millis(50)).await;
+        let start = Instant::now();
+        ra.update(&mut a, start, &mut (4, 50_000));
+        rb.update(&mut b, start, &mut (4, 50_000));
+        let signal = ra.0.clone().unwrap();
+        let deadline = start + Duration::from_millis(100);
+        signal.observe(1, start, deadline, &Err(Stop::Cancelled));
+        signal.observe(2, start, start, &Ok(42));
+        signal.observe(3, *old.get().unwrap(), deadline, &Ok(42));
+        assert!(signal.0.get().is_none());
+        advance(Duration::from_millis(1)).await;
+        let newer = a.track();
+        newer.set(Instant::now()).unwrap();
+        signal.observe(4, start, deadline, &Ok(42));
+        let now = Instant::now();
+        let mut sample = a.sample(now);
+        assert_eq!(ra.update(&mut a, now, &mut sample), 5);
+        assert_eq!(sample, (8, 0));
+        assert_eq!(rb.update(&mut b, now, &mut (4, 51_000)), 0);
+        assert_eq!(b.sample(now).0, 4);
+        advance(Duration::from_millis(50)).await;
+        assert_eq!(a.sample(Instant::now()), (4, 50_000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn previous_incident_cannot_release_a_later_one() {
+        let mut live = LiveLookups::default();
+        let mut state = Recovery::default();
+        let now = Instant::now();
+        state.update(&mut live, now, &mut (4, 50_000));
+        let stale = state.0.clone().unwrap();
+        state.update(&mut live, now, &mut (8, 0));
+        let mut next = (4, 50_000);
+        state.update(&mut live, now, &mut next);
+        stale.observe(2, now, now + Duration::from_millis(100), &Ok(42));
+        assert_eq!(state.update(&mut live, now, &mut next), 0);
+        assert_eq!(next.0, 4);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn only_live_lookups_constrain_their_own_tenant() {
